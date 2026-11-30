@@ -187,13 +187,16 @@ const probeIndices = [...new Set([0, Math.floor((frameCount - 1) / 2), frameCoun
     .filter(i => i >= 0 && i < frameCount);
 
 let max = 0;
+let oldMax = 0;          // what the pre-fix sampler would have measured
 const perChannel = { R: 0, G: 0, B: 0, MONO: 0 };
 const phaseAt = PHASE[header.colorID] || (() => 'MONO');
+const sampledPhases = new Set();
 
 for (const i of probeIndices) {
     const offset = getFrameOffset(i, frameSize);
     const frame = new Uint16Array(buf.slice(offset, offset + frameSize));
     max = Math.max(max, maxPixelValue(frame));
+    if (i === 0) oldMax = oldSampler(frame, header.width, phaseAt, sampledPhases);
     for (let y = 0; y < header.height; y++) {
         for (let x = 0; x < header.width; x++) {
             const v = frame[y * header.width + x];
@@ -203,20 +206,57 @@ for (const i of probeIndices) {
     }
 }
 
-const { scaleFactor, effectiveBits } = scaleFactorForMax(max);
-const ceiling = effectiveBits < 16 ? (1 << effectiveBits) - 1 : 65535;
+const now = scaleFactorForMax(max);
+const before = scaleFactorForMax(oldMax);
 
 console.log(`\n  scanned frames ${probeIndices.join(', ')}`);
-console.log(`  brightest pixel ${max} -> ${effectiveBits}-bit bucket (ceiling ${ceiling}) -> scale ${scaleFactor.toFixed(3)}x`);
-console.log(`\n  per-channel peaks after the stretch:`);
+console.log(`  before: sampled max ${oldMax} (phases ${[...sampledPhases].sort().join('+') || 'none'}) -> ${before.effectiveBits}-bit -> scale ${before.scaleFactor.toFixed(3)}x`);
+console.log(`  after : true max    ${max} (all phases)      -> ${now.effectiveBits}-bit -> scale ${now.scaleFactor.toFixed(3)}x`);
+
+if (now.scaleFactor === 1 && before.scaleFactor === 1) {
+    console.log(`\n  VERDICT: data already fills the container, no stretch either way.`);
+    console.log(`           This file can never show a difference. Pick one whose`);
+    console.log(`           brightest pixel is below 16384.\n`);
+    process.exit(failures ? 1 : 0);
+}
+
+console.log(`\n  per-channel peaks (before -> after):`);
 for (const [c, peak] of Object.entries(perChannel)) {
     if (!peak) continue;
-    const scaled = Math.round(peak * scaleFactor);
-    const verdict = scaled > 65535
-        ? `CLIPPED (${(scaled / 65535).toFixed(2)}x over the container)`
-        : `${(scaled / 65535 * 100).toFixed(0)}% of full scale`;
-    console.log(`    ${c}: ${String(peak).padStart(6)} -> ${String(Math.min(65535, scaled)).padStart(6)}  ${verdict}`);
+    const wasScaled = Math.round(peak * before.scaleFactor);
+    const nowScaled = Math.round(peak * now.scaleFactor);
+    const wasVerdict = wasScaled > 65535 ? `CLIPPED ${(wasScaled / 65535).toFixed(2)}x over` : `${(wasScaled / 65535 * 100).toFixed(0)}%`;
+    const nowVerdict = nowScaled > 65535 ? `CLIPPED ${(nowScaled / 65535).toFixed(2)}x over` : `${(nowScaled / 65535 * 100).toFixed(0)}%`;
+    console.log(`    ${c}: raw ${String(peak).padStart(6)}   before ${wasVerdict.padEnd(22)} after ${nowVerdict}`);
+}
+
+const clippedBefore = Object.entries(perChannel).filter(([, p]) => p && p * before.scaleFactor > 65535).map(([c]) => c);
+console.log();
+if (before.scaleFactor === now.scaleFactor) {
+    console.log(`  VERDICT: both land in the same ${now.effectiveBits}-bit bucket, so this file`);
+    console.log(`           stacks identically before and after the fix.`);
+} else if (clippedBefore.length) {
+    console.log(`  VERDICT: AFFECTED. ${clippedBefore.join('+')} was being clipped and is not any more.`);
+} else {
+    console.log(`  VERDICT: the stretch changes (${before.scaleFactor.toFixed(2)}x -> ${now.scaleFactor.toFixed(2)}x) so the stack`);
+    console.log(`           comes out darker, but nothing was actually clipped before.`);
 }
 console.log();
 
 process.exit(failures ? 1 : 0);
+
+/**
+ * The pre-fix sampler, kept here so a real file can be judged against it: ~5000
+ * samples at step = length / 5000. Also records which CFA phases that stride
+ * actually visited, which is the whole bug.
+ */
+function oldSampler(frameData, width, phaseOf, phasesSeen) {
+    const sampleSize = Math.min(5000, frameData.length);
+    const step = Math.max(1, Math.floor(frameData.length / sampleSize));
+    let maxVal = 0;
+    for (let i = 0; i < frameData.length && i < sampleSize * step; i += step) {
+        phasesSeen.add(phaseOf(i % width, Math.floor(i / width)));
+        if (frameData[i] > maxVal) maxVal = frameData[i];
+    }
+    return maxVal;
+}
