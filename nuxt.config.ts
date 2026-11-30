@@ -16,8 +16,22 @@ const isElectronBuild = process.env.EISE_BUILD_TARGET === 'electron';
 const beaconSite = isElectronBuild
 	? 'eise-electron'
 	: (isProduction ? 'eise-prod' : 'eise-dev');
-// In dev builds, point beacon at local gallery-api; prod hits the deployed edge script.
-const beaconEndpoint = isProduction || isElectronBuild
+
+// Any Cloudflare build, preview branches included, talks to the deployed edge
+// script. Only a genuinely local build gets localhost, because that is the only
+// place something is plausibly listening on 8787.
+//
+// Preview branches used to inherit the localhost endpoint purely because they
+// are not `main`. That baked `http://localhost:8787/a` into a public HTTPS page,
+// so every preview deploy fired an analytics beacon at a loopback address on
+// load and Chrome met the visitor with a permission prompt about reaching
+// things on their own device. A scary dialog on a link handed to a bug reporter,
+// for a request that could never have been answered anyway.
+//
+// Separating dev from prod stats is beaconSite's job, not the endpoint's, so
+// preview data still lands in the eise-dev bucket.
+const isCloudflareBuild = !!process.env.CF_PAGES_BRANCH;
+const beaconEndpoint = isProduction || isElectronBuild || isCloudflareBuild
 	? 'https://gallery.eise.app/a'
 	: 'http://localhost:8787/a';
 
