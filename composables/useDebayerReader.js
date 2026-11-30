@@ -286,7 +286,14 @@ export function useDebayerReader() {
         addLog(`Color format: ${colorName} (colorID: ${metadata.colorID})`);
         addLog(`Endianness: ${metadata.littleEndian ? 'Little-endian' : 'Big-endian'}`);
         if (metadata.scaleFactor && metadata.scaleFactor > 1) {
-            addLog(`16-bit scale factor: ${metadata.scaleFactor}x`);
+            // The measured max and the bucket it picked are the two numbers that
+            // matter: the bucket ceiling is a hard white point and anything the
+            // scan missed gets clamped to it. Log both so a clipped-channel
+            // report can be diagnosed from the job log alone.
+            const detail = metadata.effectiveBits
+                ? ` (brightest pixel ${metadata.measuredMax} → ${metadata.effectiveBits}-bit data)`
+                : '';
+            addLog(`16-bit scale factor: ${metadata.scaleFactor.toFixed(3)}x${detail}`);
         }
         if (metadata.observer) addLog(`Observer: ${metadata.observer}`);
         if (metadata.instrument) addLog(`Instrument: ${metadata.instrument}`);
@@ -508,12 +515,23 @@ export function useDebayerReader() {
         const { cropRegion = null, analysisStartTime = performance.now() } = options;
 
         // Build header object from metadata (compatible with what useStacker expects)
+        //
+        // pixelDepth here describes what readFrame() HANDS OVER, not what the
+        // file declares. useStacker turns it into the GPU's bayerScale
+        // (65535 / ((1 << pixelDepth) - 1)), so reporting the file's declared
+        // depth after readFrame has already stretched the data to the full
+        // 16-bit container applies the same stretch twice. A SER whose header
+        // honestly says 12-bit would come out scaled 16x and then 16x again:
+        // a pure white stack.
+        const scaledToFullRange = scaleFactor > 1;
         const header = {
             width: metadata.width,
             height: metadata.height,
             // RGB/BGR passthrough always outputs 8-bit RGBA regardless of source bit depth,
             // so signal 8-bit to the stacker so it uses uint8Buffer not float32Buffer.
-            pixelDepth: isRgbPassthrough ? 8 : (metadata.pixelDepth || metadata.bpp || 8),
+            pixelDepth: isRgbPassthrough
+                ? 8
+                : (scaledToFullRange ? 16 : (metadata.pixelDepth || metadata.bpp || 8)),
             colorID: metadata.colorID,
         };
 

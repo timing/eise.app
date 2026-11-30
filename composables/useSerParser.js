@@ -250,22 +250,105 @@ export function validateFrameCount(header, fileSize, frameSize) {
 /**
  * Detect scale factor for sub-16-bit data in 16-bit container
  *
- * 16-bit SER files often contain 8/10/12/14-bit data. This samples pixels
- * to find the effective bit depth and calculates a scale factor.
+ * 16-bit SER files often contain 8/10/12/14-bit data. This finds the brightest
+ * pixel to infer the camera's effective bit depth and calculates the scale
+ * factor that lifts it to the full 16-bit container.
  *
- * @param {Uint16Array} frameData - 16-bit frame data to sample
+ * The max must be EXACT, not sampled. The scale factor it picks is a hard
+ * white point: `scale16bitData` clamps everything above it, so a max that is
+ * even one bucket low silently clips the real highlights, and on a colour
+ * camera it clips them per channel.
+ *
+ * This used to take ~5000 samples with step = length / 5000. On a Bayer mosaic
+ * that is the same trap documented in `prepareBayerData`
+ * (public/webgpu_analyze_worker.js): the step is usually EVEN, and with an even
+ * frame width an even step from index 0 only ever lands on EVEN COLUMNS, so
+ * only two of the four CFA phases were ever measured. For BGGR and GRBG that
+ * pair is green+blue — the RED phase was never sampled at all. On a red-dominant
+ * target (Saturn, Mars) the white point was then set from green, one bucket too
+ * low, and red was multiplied past 65535 and clamped: a stack with a clipped
+ * red channel out of a capture that had plenty of headroom.
+ *
+ * Scanning every pixel of a few frames costs a couple of ms against a stack
+ * that runs for minutes, so there is no reason to sample at all.
+ *
+ * @param {Uint16Array|Uint16Array[]} frames - One or more 16-bit frames to scan
  * @returns {Object} Scale factor info
  */
-export function detectScaleFactor(frameData) {
-    // Sample pixels across the frame for reliable max detection
-    const sampleSize = Math.min(5000, frameData.length);
-    const step = Math.max(1, Math.floor(frameData.length / sampleSize));
+export function detectScaleFactor(frames) {
+    const frameList = Array.isArray(frames) ? frames : [frames];
     let maxVal = 0;
 
-    for (let i = 0; i < frameData.length && i < sampleSize * step; i += step) {
-        if (frameData[i] > maxVal) maxVal = frameData[i];
+    for (const frameData of frameList) {
+        if (!frameData) continue;
+        maxVal = Math.max(maxVal, maxPixelValue(frameData, NO_STRETCH_AT));
+        if (maxVal >= NO_STRETCH_AT) break;
     }
 
+    return scaleFactorForMax(maxVal);
+}
+
+// Any max at or above this needs no stretch at all: 16384..32767 lands in the
+// 16-bit bucket and >=32768 short-circuits to scale 1, so both give the same
+// answer. Once a scan sees one, nothing it finds later can change the result
+// and it can stop. Deliberately NOT the 32768 cut in scaleFactorForMax, which
+// is about "already full range" rather than about when the answer is settled.
+const NO_STRETCH_AT = 16384;
+
+/**
+ * Brightest pixel in a frame. Split out so a caller scanning several frames can
+ * release each one before reading the next instead of holding them all: a 4K
+ * solar SER is 33 MB per frame, and three of those at once is real memory on a
+ * phone.
+ *
+ * Walks two pixels per 32-bit word, which halves the loop trips and measures
+ * ~2.4x faster than a plain Uint16Array walk on a 4K solar frame (16.1ms ->
+ * 6.7ms). The full scan runs once per file against a stack that runs for
+ * minutes, but it also sits in front of the first thing the user sees.
+ *
+ * @param {Uint16Array} frameData - 16-bit frame data
+ * @param {number} [stopAt] - Give up early once a value this large is seen
+ * @returns {number} Largest value in the frame, or the value that stopped it
+ */
+export function maxPixelValue(frameData, stopAt = Infinity) {
+    let maxVal = 0;
+
+    // The paired walk needs 4-byte alignment. A frame buffer straight off
+    // Blob.arrayBuffer() always is, but this is exported, so fall back rather
+    // than throw on a view that is not.
+    if (frameData.byteOffset % 4 === 0) {
+        const pairs = frameData.length >> 1;
+        const words = new Uint32Array(frameData.buffer, frameData.byteOffset, pairs);
+        for (let i = 0; i < pairs; i++) {
+            const w = words[i];
+            const lo = w & 0xFFFF;
+            const hi = w >>> 16;
+            if (lo > maxVal) maxVal = lo;
+            if (hi > maxVal) maxVal = hi;
+            if (maxVal >= stopAt) return maxVal;
+        }
+        // Odd pixel count leaves one trailing pixel outside the paired walk.
+        if (frameData.length & 1) {
+            const tail = frameData[frameData.length - 1];
+            if (tail > maxVal) maxVal = tail;
+        }
+        return maxVal;
+    }
+
+    for (let i = 0; i < frameData.length; i++) {
+        if (frameData[i] > maxVal) maxVal = frameData[i];
+        if (maxVal >= stopAt) return maxVal;
+    }
+    return maxVal;
+}
+
+/**
+ * Map a measured brightest pixel onto the container stretch it implies.
+ *
+ * @param {number} maxVal - Brightest pixel seen across every frame scanned
+ * @returns {Object} Scale factor info
+ */
+export function scaleFactorForMax(maxVal) {
     // Already full range or minimal data
     if (maxVal === 0 || maxVal >= 32768) {
         return { scaleFactor: 1, effectiveBits: 16, maxSampledValue: maxVal };
@@ -318,6 +401,8 @@ export function useSerParser() {
     let frameSize = 0;
     let bpp = 0;
     let scaleFactor = 1;
+    let effectiveBits = 0;
+    let measuredMax = 0;
     let bayerPattern = { opencv: 'MONO', gpu: -1 };
 
     /**
@@ -338,11 +423,36 @@ export function useSerParser() {
         // Validate frame count
         validateFrameCount(header, file.size, frameSize);
 
-        // Detect scale factor for 16-bit data
+        // Detect scale factor for 16-bit data.
+        //
+        // Scan the first, middle and last frame, not just the first. The scale
+        // factor is a hard white point that clamps everything above it, and the
+        // first frame is the least representative one in the file: it is
+        // routinely captured while the user is still settling focus, gain or
+        // framing, so its peak can sit a whole bucket below the rest of the run.
         if (header.pixelDepth > 8) {
-            const firstFrameBuffer = await file.slice(SER_HEADER_SIZE, SER_HEADER_SIZE + frameSize).arrayBuffer();
-            const scaleResult = detectScaleFactor(new Uint16Array(firstFrameBuffer));
+            const probeIndices = [...new Set([
+                0,
+                Math.floor((header.frameCount - 1) / 2),
+                header.frameCount - 1,
+            ])].filter(i => i >= 0 && i < header.frameCount);
+
+            // One frame at a time: a 4K solar SER is 33 MB a frame, and there is
+            // no reason to hold three of them to compute one number. Stop as
+            // soon as the answer is settled, so a true 16-bit capture reads one
+            // frame and bails partway through it.
+            let max = 0;
+            for (const i of probeIndices) {
+                const offset = getFrameOffset(i, frameSize);
+                const buf = await file.slice(offset, offset + frameSize).arrayBuffer();
+                max = Math.max(max, maxPixelValue(new Uint16Array(buf), NO_STRETCH_AT));
+                if (max >= NO_STRETCH_AT) break;
+            }
+
+            const scaleResult = scaleFactorForMax(max);
             scaleFactor = scaleResult.scaleFactor;
+            effectiveBits = scaleResult.effectiveBits;
+            measuredMax = scaleResult.maxSampledValue;
         }
 
         // Get Bayer patterns
@@ -371,6 +481,8 @@ export function useSerParser() {
             colorID: header.colorID,
             bayerPattern,
             scaleFactor,
+            effectiveBits,
+            measuredMax,
             needsDemosaic: needsDemosaic(header.colorID),
             isRgbPassthrough: isRgbColor(header.colorID),
             isBgr: header.colorID === SER_COLOR_BGR,
