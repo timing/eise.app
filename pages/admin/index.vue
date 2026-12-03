@@ -36,6 +36,15 @@
 						<div v-if="item.astrobin_url" class="submission-link">
 							<a :href="item.astrobin_url" target="_blank" rel="noopener">Astrobin profile</a>
 						</div>
+						<details v-for="group in settingsGroups(item)" :key="group.title" class="submission-settings">
+							<summary>{{ group.title }} <span class="count">{{ group.rows.length }}</span></summary>
+							<dl>
+								<div v-for="row in group.rows" :key="row.label">
+									<dt>{{ row.label }}</dt>
+									<dd>{{ row.value }}</dd>
+								</div>
+							</dl>
+						</details>
 						<div class="submission-meta">Submitted: {{ formatDate(item.created_at) }}</div>
 					</td>
 					<td class="col-status">
@@ -62,7 +71,7 @@
 
 <script setup>
 import { ref, inject, onMounted, watch } from 'vue';
-import { PIPELINE } from '@/utils/eiseMetadata.js';
+import { PIPELINE, formatSettings } from '@/utils/eiseMetadata.js';
 
 const { apiBase, authHeader, logout } = inject('adminAuth');
 const filters = ['pending', 'approved', 'rejected', 'all'];
@@ -82,6 +91,18 @@ function pipelineBadge(item) {
 	// No row at all means it predates the column and the backfill never reached
 	// it, which is different from the backfill having concluded 'unknown'.
 	return PIPELINE_BADGE[item.pipeline] || { label: 'unrecorded', foreign: true };
+}
+
+// Only rows published by a client that reported them have these; everything
+// the backfill touched has nulls, since analytics records that a stack
+// happened and not what it was run with.
+function settingsGroups(item) {
+	const groups = [];
+	const stack = formatSettings(item.stack_settings);
+	if (stack.length) groups.push({ title: 'Stacking settings', rows: stack });
+	const post = formatSettings(item.post_settings);
+	if (post.length) groups.push({ title: 'Post-processing settings', rows: post });
+	return groups;
 }
 
 function pipelineTitle(item) {
@@ -183,6 +204,25 @@ function formatDate(ts) {
 .submission-link { margin-bottom: 4px; }
 .submission-link a { color: #1a5a99; }
 .submission-meta { color: #888; font-size: 12px; }
+/* Collapsed by default: a full stack record is ~12 rows and the list is meant
+   to be scanned. Same disclosure pattern as the gallery lightbox. */
+.submission-settings { margin-bottom: 4px; }
+.submission-settings summary {
+	cursor: pointer; color: #1a5a99; font-size: 12px; padding: 2px 0;
+}
+.submission-settings .count { color: #888; }
+.submission-settings dl {
+	margin: 4px 0 6px 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+	gap: 0 18px;
+}
+.submission-settings dl > div {
+	display: flex; justify-content: space-between; gap: 10px;
+	font-size: 12px; padding: 2px 0; border-bottom: 1px solid #f0f0f0;
+}
+.submission-settings dt { color: #888; }
+.submission-settings dd { margin: 0; color: #333; font-family: var(--eise-mono); }
 .badge {
 	display: inline-block; padding: 3px 10px; border-radius: 999px;
 	font-size: 12px; font-weight: bold; text-transform: capitalize;
