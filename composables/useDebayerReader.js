@@ -26,6 +26,7 @@ import { reportError, UserError } from '@/composables/useSentryReporting';
 // Import parser helpers for Bayer pattern conversion
 import { getGpuBayerPattern as serGetGpuBayerPattern, isRgbColor, SER_COLOR_BGR } from '@/composables/useSerParser';
 import { opencvToGpuPattern } from '@/composables/useAviParser';
+import { packRgb8ToRgba, packRgb16ToRgba } from '@/composables/rgbSerPacking';
 import { useProcessingState } from '@/composables/useProcessingState';
 
 /**
@@ -430,10 +431,15 @@ export function useDebayerReader() {
     async function readFrame(frameIndex) {
         let frameData;
 
-        if (isRgbPassthrough) {
-            // For RGB/BGR, read raw bytes without pre-scaling (we do our own conversion below)
-            frameData = await parser.readFrame(frameIndex);
-        } else if (parser.readFrameScaled) {
+        if (parser.readFrameScaled) {
+            // RGB/BGR used to skip readFrameScaled and do "its own conversion
+            // below". That conversion normalised each frame by its own max, so
+            // it needed no white point — it invented one per frame. Now that the
+            // conversion is a fixed >> 8, the container stretch is what puts
+            // sub-16-bit data where >> 8 can see it: a true 12-bit frame peaking
+            // at 4095 would otherwise land at 15/255, a black stack.
+            // scale16bitData scales every value regardless of position, so it is
+            // as correct on an interleaved RGB/BGR frame as on a mosaic.
             frameData = await parser.readFrameScaled(frameIndex);
         } else if (parser.readFrameFlipped) {
             frameData = await parser.readFrameFlipped(frameIndex);
@@ -447,7 +453,13 @@ export function useDebayerReader() {
         // silently on a frame that never left the bottom few percent of its
         // container — there is no error, just a black stack and bounds that
         // find a hot pixel instead of the planet.
-        if (!loggedFrameStats && !isRgbPassthrough) {
+        //
+        // RGB/BGR passthrough used to be excluded here, which is why a channel
+        // being pinned to pure white on every frame left no trace in the job log
+        // at all. The percentiles are just as meaningful on an interleaved frame
+        // (they run over all three channels), and this is the path that reduces
+        // the 16-bit source to 8-bit, so it is the one most worth reporting.
+        if (!loggedFrameStats) {
             loggedFrameStats = true;
             logFrameLevels(frameData, metadata);
         }
@@ -457,36 +469,22 @@ export function useDebayerReader() {
             // The GPU's no-demosaic path expects RGBA: frame.data.length === pixelCount * 4
             const pixelCount = metadata.width * metadata.height;
             const bytesPerChannel = metadata.bytesPerPixel || 1;
-            const rgba = new Uint8Array(pixelCount * 4);
 
+            // The packing maths lives in composables/rgbSerPacking.js, which is
+            // dependency-free so scripts/rgb-ser-exposure-probe.mjs can test the
+            // shipping code under plain Node rather than a copy of it. It
+            // decides the exposure every RGB/BGR capture gets stacked at, which
+            // is worth guarding: it used to auto-expose each frame to pure
+            // white, clipping the dominant channel of every colour capture.
             if (bytesPerChannel === 1) {
-                // 8-bit RGB/BGR: simple channel rearrangement
                 const src = new Uint8Array(frameData instanceof ArrayBuffer ? frameData : frameData.buffer || frameData);
-                for (let i = 0; i < pixelCount; i++) {
-                    const s = i * 3;
-                    rgba[i * 4]     = isBgr ? src[s + 2] : src[s];      // R
-                    rgba[i * 4 + 1] = src[s + 1];                        // G
-                    rgba[i * 4 + 2] = isBgr ? src[s]     : src[s + 2];  // B
-                    rgba[i * 4 + 3] = 255;
-                }
-            } else {
-                // 16-bit RGB/BGR: sample max across all channels, scale to 8-bit
-                const src16 = new Uint16Array(frameData instanceof ArrayBuffer ? frameData : frameData.buffer);
-                let maxVal = 0;
-                const step = Math.max(1, Math.floor(src16.length / 5000));
-                for (let i = 0; i < src16.length; i += step) {
-                    if (src16[i] > maxVal) maxVal = src16[i];
-                }
-                const scale = maxVal > 0 ? 255 / maxVal : 1;
-                for (let i = 0; i < pixelCount; i++) {
-                    const s = i * 3;
-                    rgba[i * 4]     = Math.min(255, Math.round((isBgr ? src16[s + 2] : src16[s])     * scale));
-                    rgba[i * 4 + 1] = Math.min(255, Math.round(src16[s + 1]                           * scale));
-                    rgba[i * 4 + 2] = Math.min(255, Math.round((isBgr ? src16[s]     : src16[s + 2]) * scale));
-                    rgba[i * 4 + 3] = 255;
-                }
+                return packRgb8ToRgba(src, pixelCount, isBgr);
             }
-            return rgba;
+            // readFrame() routes this path through readFrameScaled(), so
+            // sub-16-bit data has already been lifted to the full container,
+            // which is what packRgb16ToRgba's fixed >> 8 white point requires.
+            const src16 = new Uint16Array(frameData instanceof ArrayBuffer ? frameData : frameData.buffer);
+            return packRgb16ToRgba(src16, pixelCount, isBgr);
         }
 
         // Single-channel (Bayer / MONO) path: return as typed array matching bit depth
