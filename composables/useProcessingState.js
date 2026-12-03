@@ -67,6 +67,14 @@ const sourceFile = ref(null); // { name, size, lastModified }
 // must be able to render the card without it.
 const sourceColorProfile = ref(null);
 
+// What the stack that produced the current image was actually run with, or
+// null when the post-processor is holding a file the user opened directly.
+// Written once per completed stack (useStacker, or app.vue for the CPU path)
+// and read by the exporters, so a downloaded PNG and a gallery upload can both
+// say "stacked here, with these settings". Doubles as the in-session answer to
+// "was this stacked in Eise?", which previously only analytics could guess at.
+const stackSettings = ref(null);
+
 const stackingMode = ref('single'); // 'single' or 'continuous'
 // When true, crop-detection analyze runs at half resolution (fixed 2× box-
 // filter downscale). Trade-off: ~1 source-pixel error in the initial centroid,
@@ -120,6 +128,10 @@ export function useProcessingState() {
     function startNewStackJob(filename) {
         // Patch size overrides belong to the grid they were chosen on.
         apPatchOverride.value = null;
+        // Likewise the recorded stack parameters: they describe the previous
+        // file, and an abandoned attempt must not leave them attached to the
+        // next image's exported metadata.
+        stackSettings.value = null;
         setInputFilename(filename);
         // A different file deserves a fresh Sentry budget: the SPA never
         // reloads between attempts, so without this the second file of a visit
@@ -133,6 +145,33 @@ export function useProcessingState() {
 
     function getStackJobId() {
         return stackJobId.value || '';
+    }
+
+    // Numbers only, rounded, no buffers: this object is serialised into a PNG
+    // text chunk and posted to the gallery, so it has to stay small and safe
+    // to show a stranger.
+    function setStackSettings(settings) {
+        stackSettings.value = settings ? { ...settings } : null;
+    }
+
+    // Merge rather than set, because the parameters arrive from three places at
+    // different moments: the quality selector knows the threshold, createAPGrid
+    // knows the alignment grid, and the stacker knows the frame count and
+    // output size. Each writes what it knows when it knows it, so a stack that
+    // dies halfway still leaves an honest partial record.
+    function mergeStackSettings(partial) {
+        if (!partial) return;
+        stackSettings.value = { ...(stackSettings.value || {}), ...partial };
+    }
+
+    function getStackSettings() {
+        return stackSettings.value ? { ...stackSettings.value } : null;
+    }
+
+    // Called when the post-processor opens a file the user picked: whatever
+    // stack came before it did not produce these pixels.
+    function clearStackSettings() {
+        stackSettings.value = null;
     }
 
     function getOutputFilename(suffix, extension) {
@@ -391,5 +430,10 @@ export function useProcessingState() {
         markStackStop,
         clearTrackingContext,
         getStackJobId,
+        stackSettings,
+        setStackSettings,
+        mergeStackSettings,
+        getStackSettings,
+        clearStackSettings,
     };
 }

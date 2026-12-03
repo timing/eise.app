@@ -438,6 +438,7 @@
 	<PublishModal
 		v-if="showPublishModal"
 		:canvas="publishCanvas"
+		:metadata="publishMetadata"
 		:from-export="publishFromExport"
 		@close="showPublishModal = false"
 		@back="onPublishBack"
@@ -455,6 +456,8 @@ import { Image16 } from '@/utils/Image16.js'
 import { estimateOversampling } from '@/utils/estimateOversampling.js'
 import { initWebGL2, processWithWebGL2, isWebGL2Available, disposeWebGL2, blurWithWebGL2 } from '@/utils/webgl2Processor.js'
 import { download16BitPNG, decodePNG } from '@/utils/png16Encoder.js'
+import { readImageMetadata, writePngMetadataToBlob } from '@/utils/pngMetadata.js'
+import { buildEiseMetadata, describeMetadata } from '@/utils/eiseMetadata.js'
 import { decodeTIFF } from '@/utils/tiffDecoder.js'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue';
 import FileMetaCard from '@/components/FileMetaCard.vue';
@@ -464,6 +467,7 @@ import { useProcessingState } from '@/composables/useProcessingState';
 import { useComparisonExport } from '@/composables/useComparisonExport';
 import { useFeedback } from '@/composables/useFeedback';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
+import { useEventBus } from '@/composables/eventBus';
 import {
 	detectImageFormat,
 	decodeHeicToBlob,
@@ -475,11 +479,17 @@ const liteMode = inject('liteMode', ref(false));
 
 // For direct image loading when arriving on this page without a file
 const selectedFile = inject('selectedFile', ref(null));
+// Same refs the page binds to our props. Needed here because opening a file
+// from inside the post-processor has to disown the previous stack's buffers;
+// see nameThisFile below.
+const stackedFloat32Data = inject('stackedFloat32Data', ref(null));
+const stackedImageDimensions = inject('stackedImageDimensions', ref(null));
 const directFileInput = ref(null);
 
 const { track } = useTracking();
+const { addLog } = useEventBus();
 const { openFeedbackAfterDownload } = useFeedback();
-const { inputFilename, getOutputFilename, getStackJobId, getTrackingContext, sourceFile, sourceColorProfile, setSourceFile, setSourceColorProfile } = useProcessingState();
+const { inputFilename, getInputFilename, getOutputFilename, getStackJobId, getTrackingContext, sourceFile, sourceColorProfile, setSourceFile, setSourceColorProfile, getStackSettings, clearStackSettings } = useProcessingState();
 const { workerUrl } = useWorkerUrl();
 const { captureProcessedImage, canExport, generateComparisonVideo, getExportStatus } = useComparisonExport();
 const { trackPostOpen, trackPostFailed } = useDirectImageLoad();
@@ -536,6 +546,9 @@ const hasExportMenu = computed(() => !!slots['export-menu']);
 
 // Publish flow state
 const showPublishModal = ref(false);
+// Built when the modal opens rather than at submit time, so it describes the
+// image the user is looking at in the preview.
+const publishMetadata = ref(null);
 const publishFromExport = ref(false);
 const didExport = ref(false);
 const publishCanvas = ref(null);
@@ -630,6 +643,18 @@ async function handleDirectFileSelect(event) {
 		setInputFilename(file.name);
 		setSourceFile(file);
 		setSourceColorProfile('RGB');
+		// These pixels are not a stack output, so everything the previous stack
+		// left behind has to go. The recorded settings would otherwise be
+		// exported as this image's provenance, and the float32 buffer is worse
+		// than that: props.float32Data surviving sends the props.file watcher
+		// down its updateImageData fast path, which rebuilds image16 from the
+		// OLD stack at the OLD dimensions and silently ignores the file just
+		// picked. app.vue clears both for the homepage flows (see its
+		// postProcessing handler); this is the same clearing for the
+		// "Load another image" flow, which never goes through that event.
+		clearStackSettings();
+		stackedFloat32Data.value = null;
+		stackedImageDimensions.value = null;
 	};
 
 	// Camera RAW: LibRaw demosaics it (its own worker, ~2MB wasm loaded on
@@ -882,7 +907,8 @@ watch(exportResizePercent, () => {
 
 function openPublishModal(source) {
 	publishCanvas.value = canvas?.value || null;
-	track('publish_open', { source: source || 'toolbar' });
+	publishMetadata.value = buildExportMetadata();
+	track('publish_open', { source: source || 'toolbar', pipeline: publishMetadata.value.pipeline });
 	// Remembered so the modal's secondary button can put the export flow back
 	// rather than dumping the user on the bare image mid-export.
 	publishFromExport.value = source === 'export_popup';
@@ -913,7 +939,93 @@ const handleCanvasReady = (canvasRef) => {
 	// You can now use canvasRef.value to access the canvas element directly
 };
 
-const downloadCanvasAsPNG = () => {
+// ---------------------------------------------------------------------------
+// Provenance and settings, written into every PNG this component produces.
+//
+// Three questions an exported file should be able to answer on its own: was it
+// stacked here, was it post-processed here, and with what. Before this it
+// answered none of them — canvas.toBlob and fast-png both emit bare PNGs — so
+// the only record was an analytics guess based on event timing.
+// ---------------------------------------------------------------------------
+
+// Initial value of every slider and toggle. A setting that still matches its
+// default was not "applied", however the user got there, so this doubles as
+// the test for whether any post-processing actually happened.
+const POST_DEFAULTS = {
+	gain: 1, contrast: 1, gamma: 1, saturation: 1, saturationRepeats: 1, vibrance: 0,
+	autoColorBalance: false, autoStretch: false, autoStretchAmount: 100,
+	preNoiseReduction: 0, waveletsRadius: 0, waveletsAmount: 0,
+	deconvRadius: 0, deconvIterations: 0,
+	usmRadius: 1.5, usmAmount: 1, usmThreshold: 0,
+	bilateralFraction: 0.5, bilateralRange: 50,
+	postNoiseReduction: 0, blueDown: 0,
+	sharpeningMethod: 'wavelets', sharpenLuminanceOnly: false,
+	rotation: 0, edgeMaskEnabled: false,
+};
+
+// Metadata of the file the post-processor opened, when it opened one. Null for
+// an image handed over by the stacker, which has no file behind it.
+const sourceMetadata = ref(null);
+
+function roundSetting(value) {
+	return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : value;
+}
+
+/**
+ * Current post-processing parameters, reduced to what differs from default.
+ * `applied` is the headline: false means the user exported the image exactly
+ * as it arrived.
+ */
+function collectPostSettings() {
+	const current = {
+		gain: gain.value, contrast: contrast.value, gamma: gamma.value,
+		saturation: saturation.value, saturationRepeats: saturationRepeats.value, vibrance: vibrance.value,
+		autoColorBalance: autoColorBalance.value, autoStretch: autoStretch.value, autoStretchAmount: autoStretchAmount.value,
+		preNoiseReduction: preNoiseReduction.value,
+		waveletsRadius: waveletsRadius.value, waveletsAmount: waveletsAmount.value,
+		deconvRadius: deconvRadius.value, deconvIterations: deconvIterations.value,
+		usmRadius: usmRadius.value, usmAmount: usmAmount.value, usmThreshold: usmThreshold.value,
+		bilateralFraction: bilateralFraction.value, bilateralRange: bilateralRange.value,
+		postNoiseReduction: postNoiseReduction.value, blueDown: blueDown.value,
+		sharpeningMethod: sharpeningMethod.value, sharpenLuminanceOnly: sharpenLuminanceOnly.value,
+		rotation: rotation.value, edgeMaskEnabled: edgeMaskEnabled.value,
+	};
+
+	const settings = {};
+	for (const [key, value] of Object.entries(current)) {
+		if (value !== POST_DEFAULTS[key]) settings[key] = roundSetting(value);
+	}
+
+	// Geometry is not slider state, so it is recorded as what was done rather
+	// than as a value: these change the pixels without changing any default.
+	if (canUndoCrop.value) settings.cropped = true;
+	if (hasAppliedRotation.value) settings.rotated = true;
+	if (fixedAberration.red || fixedAberration.blue) {
+		settings.rgbAligned = rgbAlignmentIsAuto.value ? 'auto' : 'manual';
+		if (fixedAberration.red) settings.redShift = { x: fixedAberration.red.x, y: fixedAberration.red.y };
+		if (fixedAberration.blue) settings.blueShift = { x: fixedAberration.blue.x, y: fixedAberration.blue.y };
+	}
+
+	return { applied: Object.keys(settings).length > 0, ...settings };
+}
+
+/**
+ * The text + EXIF to stamp on an outgoing PNG.
+ * @param {{ postApplied?: boolean }} opts  pass postApplied:false for the
+ *        unprocessed export, which deliberately ships the pixels as they were
+ */
+function buildExportMetadata({ postApplied = true } = {}) {
+	const postSettings = collectPostSettings();
+	return buildEiseMetadata({
+		stackSettings: getStackSettings(),
+		postSettings: postApplied ? postSettings : { ...postSettings, applied: false },
+		sourceName: getInputFilename() || null,
+		inherited: sourceMetadata.value,
+		createdAt: new Date().toISOString(),
+	});
+}
+
+const downloadCanvasAsPNG = async () => {
 	if (!canvas || !canvas.value) return;
 
 	const percent = clampExportPercent();
@@ -933,14 +1045,20 @@ const downloadCanvasAsPNG = () => {
 	}
 
 	track('export', { type: 'processed', format: 'png', bit_depth: 8, resize_percent: percent });
-	const dataURL = sourceCanvas.toDataURL('image/png');
+	// Blob rather than the old toDataURL: metadata is spliced into the encoded
+	// bytes, and a base64 data URL would have to be decoded to get at them.
+	const blob = await new Promise(resolve => sourceCanvas.toBlob(resolve, 'image/png'));
+	if (!blob) return;
+	const stamped = await writePngMetadataToBlob(blob, buildExportMetadata());
+	const url = URL.createObjectURL(stamped);
 	const link = document.createElement('a');
 	const filename = exportFilename.value || inputFilename.value || 'eise_app';
 	link.download = `${filename}_processed.png`;
-	link.href = dataURL;
+	link.href = url;
 	document.body.appendChild(link); // Required for Firefox
 	link.click();
 	document.body.removeChild(link);
+	URL.revokeObjectURL(url);
 	didExport.value = true;
 	openFeedbackAfterDownload();
 };
@@ -958,7 +1076,10 @@ const downloadUnprocessedPNG = async () => {
 			source.data,
 			source.width,
 			source.height,
-			`${filename}_unprocessed.png`
+			`${filename}_unprocessed.png`,
+			// Deliberately postApplied:false — this export is the image as it
+			// arrived, so it must not claim the sliders currently on screen.
+			buildExportMetadata({ postApplied: false })
 		);
 		didExport.value = true;
 		openFeedbackAfterDownload();
@@ -1040,7 +1161,8 @@ const download16BitProcessedPNG = async () => {
 			source.data,
 			source.width,
 			source.height,
-			`${filename}_processed_16bit.png`
+			`${filename}_processed_16bit.png`,
+			buildExportMetadata()
 		);
 		didExport.value = true;
 		openFeedbackAfterDownload();
@@ -1256,6 +1378,24 @@ function valueIsChanged(prop, value){
 	return isChanged;
 }
 
+/**
+ * Read the provenance and camera metadata off an opened file, log it, and keep
+ * it for the next export. A file handed over by the stacker has no metadata of
+ * its own to inherit — its history is the stack settings instead.
+ */
+async function captureSourceMetadata(file, fromStack) {
+	sourceMetadata.value = null;
+	if (fromStack || !file || typeof file.arrayBuffer !== 'function') return;
+	try {
+		const metadata = await readImageMetadata(new Uint8Array(await file.arrayBuffer()));
+		sourceMetadata.value = metadata;
+		addLog(`[PostProcessor] ${file.name || 'image'}: ${describeMetadata(metadata)}`);
+	} catch (err) {
+		// Never block opening an image over its metadata.
+		console.warn('Could not read image metadata:', err);
+	}
+}
+
 async function loadImage(file) {
 	isLoadingImage.value = true;
 	imageLoaded.value = true; // Show canvas immediately so it's available for loading
@@ -1271,6 +1411,8 @@ async function loadImage(file) {
 	// Check if we have 16-bit float32 data from stacking
 	const hasFloat32Data = props.float32Data && props.imageDimensions &&
 		props.imageDimensions.width && props.imageDimensions.height;
+
+	await captureSourceMetadata(file, hasFloat32Data);
 
 	// Try to decode 16-bit images directly (before browser clamps to 8-bit)
 	let decoded16Bit = null;

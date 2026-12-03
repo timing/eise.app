@@ -5,6 +5,8 @@
  * fast-png is dynamically imported to avoid bundling overhead when not used.
  */
 
+import { writePngMetadata } from './pngMetadata.js';
+
 let fastPng = null;
 
 /**
@@ -25,9 +27,12 @@ async function loadFastPng() {
  * @param {Float32Array} data - RGBA data in 0.0-1.0 range
  * @param {number} width - Image width
  * @param {number} height - Image height
+ * @param {{text?: object, exif?: Uint8Array}|null} metadata - provenance/settings
+ *        chunks to splice in (see utils/eiseMetadata.js). Omitted means a bare
+ *        PNG, which is what every export produced before this existed.
  * @returns {Promise<Blob>} PNG blob
  */
-export async function encode16BitPNG(data, width, height) {
+export async function encode16BitPNG(data, width, height, metadata = null) {
 	const { encode } = await loadFastPng();
 
 	// Convert Float32Array RGBA (0.0-1.0) to Uint16Array RGB (0-65535)
@@ -53,7 +58,10 @@ export async function encode16BitPNG(data, width, height) {
 		channels: 3  // RGB
 	});
 
-	return new Blob([pngBuffer], { type: 'image/png' });
+	// Chunks are spliced in afterwards rather than handed to fast-png's `text`
+	// option, so that text, iTXt (non-ASCII values) and eXIf all go through one
+	// implementation shared with the 8-bit canvas exports.
+	return new Blob([metadata ? writePngMetadata(pngBuffer, metadata) : pngBuffer], { type: 'image/png' });
 }
 
 /**
@@ -104,9 +112,10 @@ export async function encode16BitPNGFromImage16(image16) {
  * @param {number} width - Image width
  * @param {number} height - Image height
  * @param {string} filename - Download filename
+ * @param {{text?: object, exif?: Uint8Array}|null} metadata - see encode16BitPNG
  */
-export async function download16BitPNG(data, width, height, filename = 'image_16bit.png') {
-	const blob = await encode16BitPNG(data, width, height);
+export async function download16BitPNG(data, width, height, filename = 'image_16bit.png', metadata = null) {
+	const blob = await encode16BitPNG(data, width, height, metadata);
 	const url = URL.createObjectURL(blob);
 
 	const link = document.createElement('a');

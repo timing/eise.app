@@ -1,0 +1,260 @@
+/**
+ * What eise.app writes into, and reads out of, an image's metadata.
+ *
+ * One vocabulary shared by three consumers, so they can never drift:
+ *   - PNG exports (8-bit canvas, 16-bit fast-png)   via utils/pngMetadata.js
+ *   - gallery uploads                               via components/PublishModal.vue
+ *   - the gallery database                          via gallery-api submissions
+ *
+ * The point is that an image can answer "was this stacked here, post-processed
+ * here, or neither?" on its own, without a server-side join against analytics.
+ * Metadata is strippable and any re-save through another editor drops it, so
+ * the database keeps its own copy at publish time; this is the half that
+ * survives leaving the site and coming back.
+ */
+
+export const SOFTWARE = 'eise.app';
+
+export const PIPELINE = {
+	STACKED_POST: 'stacked+postprocessed',
+	STACKED: 'stacked',
+	POST: 'postprocessed',
+	IMPORTED: 'imported',
+	UNKNOWN: 'unknown',
+};
+
+export const PIPELINE_VALUES = Object.values(PIPELINE);
+
+export const KEYS = {
+	software: 'Software',
+	description: 'Description',
+	created: 'Creation Time',
+	pipeline: 'Eise-Pipeline',
+	stack: 'Eise-Stack',
+	post: 'Eise-Post',
+	source: 'Eise-Source',
+	history: 'Eise-History',
+};
+
+const EISE_KEYS = new Set([KEYS.pipeline, KEYS.stack, KEYS.post, KEYS.source, KEYS.history]);
+
+export const PIPELINE_LABEL = {
+	[PIPELINE.STACKED_POST]: 'Stacked and post-processed in Eise',
+	[PIPELINE.STACKED]: 'Stacked in Eise',
+	[PIPELINE.POST]: 'Post-processed in Eise',
+	[PIPELINE.IMPORTED]: 'Opened in Eise, nothing applied',
+	[PIPELINE.UNKNOWN]: 'Unknown',
+};
+
+export function pipelineFrom({ stacked, postApplied }) {
+	if (stacked && postApplied) return PIPELINE.STACKED_POST;
+	if (stacked) return PIPELINE.STACKED;
+	if (postApplied) return PIPELINE.POST;
+	return PIPELINE.IMPORTED;
+}
+
+function compactJson(value, limit = 1800) {
+	if (!value) return null;
+	try {
+		const str = JSON.stringify(value);
+		// A tEXt chunk has no practical size limit, but an unbounded settings
+		// blob in every export is not worth it. Truncation drops the field
+		// rather than writing invalid JSON someone downstream has to guard.
+		return str && str.length <= limit ? str : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Prior Eise provenance, as a short arrow-joined trail. Re-importing an export
+ * and publishing it again should still show that the pixels were stacked here
+ * once, which is exactly the case the gallery could not previously see.
+ */
+function buildHistory(inheritedText) {
+	if (!inheritedText) return null;
+	const previous = inheritedText[KEYS.pipeline];
+	if (!previous) return null;
+	const trail = inheritedText[KEYS.history] ? `${inheritedText[KEYS.history]} > ${previous}` : previous;
+	// Keep the most recent steps when a file has been round-tripped often.
+	return trail.length <= 400 ? trail : trail.slice(trail.length - 400).replace(/^[^>]*>\s*/, '');
+}
+
+/**
+ * Build the metadata for an outgoing PNG.
+ *
+ * @param {object} opts
+ * @param {object|null} opts.stackSettings   stack parameters, null if not stacked here
+ * @param {object|null} opts.postSettings    { applied: boolean, ...params }
+ * @param {string|null} opts.sourceName      the file the post-processor opened
+ * @param {object|null} opts.inherited       readImageMetadata() of that file
+ * @param {string|null} opts.createdAt       ISO timestamp, caller-supplied so this stays pure
+ * @returns {{ text: Record<string,string>, exif: Uint8Array|null, pipeline: string }}
+ */
+export function buildEiseMetadata({
+	stackSettings = null,
+	postSettings = null,
+	sourceName = null,
+	inherited = null,
+	createdAt = null,
+} = {}) {
+	const pipeline = pipelineFrom({
+		stacked: !!stackSettings,
+		postApplied: !!(postSettings && postSettings.applied),
+	});
+
+	// Start from whatever the opened file carried, so a camera's own tags and
+	// another tool's notes survive the trip through here. Our own keys are
+	// dropped first: they describe the previous generation and are re-derived
+	// below, with the old pipeline value folded into Eise-History instead.
+	const text = {};
+	for (const [key, value] of Object.entries(inherited?.text || {})) {
+		if (!EISE_KEYS.has(key) && key !== KEYS.software && key !== KEYS.description) text[key] = value;
+	}
+
+	text[KEYS.software] = SOFTWARE;
+	text[KEYS.description] = PIPELINE_LABEL[pipeline];
+	text[KEYS.pipeline] = pipeline;
+	if (createdAt) text[KEYS.created] = createdAt;
+	if (sourceName) text[KEYS.source] = String(sourceName).slice(0, 200);
+
+	const history = buildHistory(inherited?.text);
+	if (history) text[KEYS.history] = history;
+
+	const stackJson = compactJson(stackSettings);
+	if (stackJson) text[KEYS.stack] = stackJson;
+	const postJson = compactJson(postSettings);
+	if (postJson) text[KEYS.post] = postJson;
+
+	return { text, exif: inherited?.exif || null, pipeline };
+}
+
+/** Read our own fields back out of a { keyword: value } map. */
+export function parseEiseMetadata(text) {
+	if (!text) return null;
+	const pipeline = text[KEYS.pipeline] || null;
+	const isEise = !!pipeline || text[KEYS.software] === SOFTWARE;
+	if (!isEise) return null;
+	const parse = key => {
+		if (!text[key]) return null;
+		try { return JSON.parse(text[key]); } catch { return null; }
+	};
+	return {
+		pipeline: PIPELINE_VALUES.includes(pipeline) ? pipeline : PIPELINE.UNKNOWN,
+		software: text[KEYS.software] || null,
+		source: text[KEYS.source] || null,
+		history: text[KEYS.history] || null,
+		created: text[KEYS.created] || null,
+		stackSettings: parse(KEYS.stack),
+		postSettings: parse(KEYS.post),
+	};
+}
+
+/** One-line summary for the processing log. */
+export function describeMetadata(metadata) {
+	if (!metadata) return 'no metadata';
+	const parts = [];
+	const eise = parseEiseMetadata(metadata.text);
+	if (eise) {
+		parts.push(`Eise provenance: ${PIPELINE_LABEL[eise.pipeline] || eise.pipeline}`);
+		if (eise.history) parts.push(`history ${eise.history}`);
+		if (eise.source) parts.push(`source ${eise.source}`);
+	}
+	const foreign = Object.keys(metadata.text || {}).filter(k => !EISE_KEYS.has(k));
+	if (foreign.length) parts.push(`text chunks: ${foreign.join(', ')}`);
+	if (metadata.exif) parts.push(`EXIF ${metadata.exif.length} bytes`);
+	return parts.length ? parts.join(' | ') : 'no metadata';
+}
+
+export { EISE_KEYS };
+
+// ---------------------------------------------------------------------------
+// Rendering settings for people rather than for machines. Lives here with the
+// vocabulary it labels, so a key added to one of the recorders has exactly one
+// place to be named.
+// ---------------------------------------------------------------------------
+
+const SETTING_LABELS = {
+	// Stack
+	frames_stacked: 'Frames stacked',
+	frames_available: 'Frames analysed',
+	quality_percent: 'Best frames kept',
+	ap_count: 'Alignment points',
+	ap_patch_size: 'AP patch size',
+	ap_search_radius: 'AP search radius',
+	ap_spacing: 'AP spacing',
+	ap_min_quality: 'AP min quality',
+	surface_mode: 'Surface mode',
+	drizzle_scale: 'Drizzle',
+	pixfrac: 'Pixfrac',
+	gpu: 'GPU',
+	// Post-processing
+	gain: 'Gain',
+	contrast: 'Contrast',
+	gamma: 'Gamma',
+	saturation: 'Saturation',
+	saturationRepeats: 'Saturation passes',
+	vibrance: 'Vibrance',
+	autoColorBalance: 'Auto colour balance',
+	autoStretch: 'Auto stretch',
+	autoStretchAmount: 'Auto stretch amount',
+	preNoiseReduction: 'Noise reduction (pre)',
+	postNoiseReduction: 'Noise reduction (post)',
+	waveletsRadius: 'Wavelet radius',
+	waveletsAmount: 'Wavelet amount',
+	deconvRadius: 'Deconvolution radius',
+	deconvIterations: 'Deconvolution iterations',
+	usmRadius: 'Unsharp radius',
+	usmAmount: 'Unsharp amount',
+	usmThreshold: 'Unsharp threshold',
+	bilateralFraction: 'Bilateral fraction',
+	bilateralRange: 'Bilateral range',
+	blueDown: 'Blue reduction',
+	sharpeningMethod: 'Sharpening',
+	sharpenLuminanceOnly: 'Luminance only',
+	rotation: 'Rotation',
+	edgeMaskEnabled: 'Edge mask',
+	cropped: 'Cropped',
+	rotated: 'Rotated',
+	rgbAligned: 'RGB alignment',
+};
+
+// Bookkeeping, not settings: these say when and whether, which the surrounding
+// UI already shows.
+const HIDDEN_SETTINGS = new Set(['applied', 'completed_at', 'output_width', 'output_height', 'redShift', 'blueShift']);
+
+const SETTING_UNITS = {
+	quality_percent: '%',
+	rotation: '°',
+	ap_patch_size: ' px',
+	ap_search_radius: ' px',
+	ap_spacing: ' px',
+};
+
+/**
+ * A settings object as an ordered list of { label, value } display rows.
+ * Unknown keys fall through with their raw name rather than being hidden, so a
+ * setting added later still shows up instead of silently vanishing.
+ */
+export function formatSettings(settings) {
+	if (!settings || typeof settings !== 'object') return [];
+	const rows = [];
+
+	// Output size reads as one fact, not two columns.
+	if (settings.output_width && settings.output_height) {
+		rows.push({ label: 'Output size', value: `${settings.output_width} × ${settings.output_height}` });
+	}
+
+	for (const [key, raw] of Object.entries(settings)) {
+		if (HIDDEN_SETTINGS.has(key) || raw === null || raw === undefined || raw === '') continue;
+		let value;
+		if (typeof raw === 'boolean') value = raw ? 'yes' : 'no';
+		else if (key === 'drizzle_scale') value = `${raw}×`;
+		else if (typeof raw === 'object') continue;
+		else value = `${raw}${SETTING_UNITS[key] || ''}`;
+		rows.push({ label: SETTING_LABELS[key] || key, value });
+	}
+	return rows;
+}
+
+export { SETTING_LABELS, HIDDEN_SETTINGS };

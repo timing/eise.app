@@ -34,6 +34,7 @@ const {
 	markStackStart,
 	markStackStep,
 	markStackStop,
+	mergeStackSettings,
 } = useProcessingState();
 const { resetLogCursor, getLogDelta, handleDeltaAckFailure, getLogTail } = useStackLogTelemetry();
 
@@ -713,6 +714,11 @@ async function handleThresholdSelected(data) {
 	if (data.frames && data.frames.length > 0 && canStack) {
 		eventBusEmit('start-loading', 'Stacking selected frames...');
 		addLog(`Stacking ${data.frames.length} frames (${Math.round(data.percentage * 100)}% threshold)${isTwoPassMode ? ' (two-pass mode)' : ''}`);
+		// The quality threshold is only known here; the stacker records the rest.
+		mergeStackSettings({
+			quality_percent: Math.round(data.percentage * 100),
+			frames_available: qualityFrames.value?.length || data.frames.length,
+		});
 
 		// In two-pass mode, frames are re-read from file during stacking, so we can free the buffers now
 		if (isTwoPassMode) {
@@ -1390,6 +1396,13 @@ canvas {
 	background: rgba(217, 169, 74, 0.14);
 	border-color: rgba(217, 169, 74, 0.3);
 	color: var(--eise-gilt-lt);
+}
+/* Same pill on a light panel (the gallery lightbox, the kebab dropdowns):
+   the dark-theme fill and text disappear against #fefefe. */
+.opt-badge.light {
+	background: #f0f0f0;
+	border-color: rgba(0, 0, 0, 0.08);
+	color: #666;
 }
 
 /* Form controls inside a panel. */

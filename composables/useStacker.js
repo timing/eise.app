@@ -102,7 +102,7 @@ export function useStacker() {
     }
     const { captureUnstackedImage, capturePostCropFrame, capturePreCropFrame } = useComparisonExport();
     const { workerUrl } = useWorkerUrl();
-    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride } = useProcessingState();
+    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride, mergeStackSettings } = useProcessingState();
 
     // Track active workers for cancellation
     let cancelled = false;
@@ -136,6 +136,21 @@ export function useStacker() {
 
     function untrackWorker(worker) {
         activeWorkers.delete(worker);
+    }
+
+    // Completes the stack-settings record that createAPGrid started. Called at
+    // the end of each stacking path, so a run that threw leaves only the
+    // alignment half behind rather than claiming a frame count it never reached.
+    function recordStackOutcome({ frameCount, drizzleScale, result, gpu = true }) {
+        mergeStackSettings({
+            frames_stacked: frameCount,
+            drizzle_scale: drizzleScale || 1,
+            pixfrac: drizzleScale > 1 ? getPixfrac() : 1,
+            output_width: result?.width ?? null,
+            output_height: result?.height ?? null,
+            gpu,
+            completed_at: new Date().toISOString(),
+        });
     }
 
     // Timing stats collector for performance analysis
@@ -842,6 +857,17 @@ export function useStacker() {
         if (alignmentPoints.length === 0 && minDim >= 8) {
             alignmentPoints.push({ x: Math.floor(width / 2), y: Math.floor(height / 2) });
         }
+
+        // Recorded for the exported PNG and the gallery row: these four numbers
+        // are what someone reproducing the stack would need to match.
+        mergeStackSettings({
+            ap_count: alignmentPoints.length,
+            ap_patch_size: patchSize,
+            ap_search_radius: searchRadius,
+            ap_spacing: spacing,
+            ap_min_quality: getMinApQuality(),
+            surface_mode: !!surfaceMode,
+        });
 
         return { alignmentPoints, patchSize, searchRadius, spacing };
     }
@@ -2206,6 +2232,7 @@ export function useStacker() {
             stackingStats.totalFrames = frameCount;
             logWarpStats();
             logStackingStats();
+            recordStackOutcome({ frameCount, drizzleScale, result });
 
             addLog(`Stacking complete: ${result.width}x${result.height}`);
             emit('set-caption', 'Stacking complete');
@@ -2688,6 +2715,7 @@ export function useStacker() {
             stackingStats.totalFrames = frameCount;
             logWarpStats();
             logStackingStats();
+            recordStackOutcome({ frameCount, drizzleScale, result });
 
             addLog(`Stacked image: ${result.width}x${result.height}, ${(result.blob.size / 1024).toFixed(1)} KB`);
             emit('set-caption', 'Stacking complete');
@@ -2781,6 +2809,10 @@ export function useStacker() {
 
                     if (type === 'stack-complete') {
                         const { blob, width, height, float32Buffer } = e.data;
+                        recordStackOutcome({
+                            frameCount: frameData.length, drizzleScale,
+                            result: { width, height }, gpu: false,
+                        });
                         addLog(`Stacked image: ${width}x${height}, ${(blob.size / 1024).toFixed(1)} KB`);
                         emit('set-caption', 'Stacking complete');
 
@@ -3158,6 +3190,7 @@ export function useStacker() {
             gpuStackWorker.terminate();
 
             logWarpStats();
+            recordStackOutcome({ frameCount, drizzleScale, result: finalResult });
 
             return {
                 blob: finalResult.blob,
