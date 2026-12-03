@@ -37,16 +37,14 @@
 						</label>
 					</div>
 
-					<label v-if="askPipeline" class="publish-field">
+					<label class="publish-field">
 						<span class="publish-label">How was this image made? <span class="required">*</span></span>
 						<select v-model="chosenPipeline" :disabled="submitting" :class="{ unanswered: !chosenPipeline }">
 							<option value="" disabled>Choose one…</option>
 							<option v-for="opt in PIPELINE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
 						</select>
 					</label>
-					<p v-if="askPipeline && detectedPipeline" class="publish-field-help">
-						Read from the file's own Eise metadata. Change it if that's not right.
-					</p>
+					<p v-if="detectedHint" class="publish-field-help">{{ detectedHint }}</p>
 
 					<label class="publish-field">
 						<span class="publish-label">Capture details <span class="optional">(optional)</span></span>
@@ -93,11 +91,6 @@ const props = defineProps({
 	// so provenance has to be handed in alongside it, both to stamp onto the
 	// uploaded PNG and to record on the gallery row.
 	metadata: { type: Object, default: null },
-	// Set on the gallery's "upload an Eise stack" path, where this session did
-	// none of the work and the only evidence is whatever metadata the file
-	// carries. The post-processor knows the answer for certain and passes it in
-	// `metadata` instead, so it never asks.
-	askPipeline: { type: Boolean, default: false },
 	// Opened from the export modal rather than the toolbar, so the secondary
 	// button returns there instead of dropping the user back on the image with
 	// the export flow abandoned.
@@ -133,32 +126,47 @@ const chosenPipeline = ref('');
 // hint. The user can still override it.
 const detectedPipeline = ref(null);
 
-// An Eise export carries its own provenance in a PNG text chunk, so a file the
-// user stacked here months ago and is uploading now preselects itself.
-// `imported` is excluded on purpose: it means the post-processor merely opened
-// the file once and nothing was applied, which is not a claim worth
-// preselecting on someone's behalf.
+// Two things can preselect this, and they are not equally certain:
+//
+//   session - the post-processor computed it from what actually happened here,
+//             including a slider diff against defaults
+//   file    - an Eise export carries its provenance in a PNG text chunk, so a
+//             stack made here months ago identifies itself on re-upload
+//
+// Both are only a starting point. Someone who opens an unprocessed Eise export
+// and sharpens it has an image that really was stacked AND post-processed here,
+// across two sittings that neither source can see as one, so the answer stays
+// theirs to change.
+//
+// `imported` never preselects: it means the post-processor opened a file and
+// nothing was applied, which is not a claim to make on someone's behalf. It
+// leaves the field empty, which the form then requires them to fill.
 function detectPipeline(metadata) {
-	const parsed = metadata?.text ? parseEiseMetadata(metadata.text) : null;
-	const pipeline = parsed?.pipeline;
-	return PIPELINE_OPTIONS.some(o => o.value === pipeline) && pipeline !== PIPELINE.UNKNOWN
-		? pipeline
-		: null;
+	const fromSession = metadata?.pipeline || null;
+	const fromFile = metadata?.text ? parseEiseMetadata(metadata.text)?.pipeline : null;
+	const pipeline = fromSession || fromFile;
+	if (!PIPELINE_OPTIONS.some(o => o.value === pipeline) || pipeline === PIPELINE.UNKNOWN) return null;
+	return { pipeline, source: fromSession ? 'session' : 'file' };
 }
+
+const detectedHint = computed(() => {
+	if (!detectedPipeline.value) return '';
+	return detectedPipeline.value.source === 'session'
+		? 'Filled in from what you just did in Eise. Change it if that\'s not right.'
+		: "Read from the file's own Eise metadata. Change it if that's not right.";
+});
 
 watch(() => props.metadata, metadata => {
 	const detected = detectPipeline(metadata);
 	detectedPipeline.value = detected;
-	// Only the file gets to preselect. With nothing to read, the field stays
-	// empty and the person has to answer it.
-	chosenPipeline.value = detected || '';
+	chosenPipeline.value = detected?.pipeline || '';
 }, { immediate: true });
 
 const today = new Date().toISOString().slice(0, 10);
 
 const canSubmit = computed(() =>
 	name.value.trim().length > 0 &&
-	(!props.askPipeline || !!chosenPipeline.value) &&
+	!!chosenPipeline.value &&
 	!submitting.value &&
 	!!props.canvas
 );
@@ -194,12 +202,10 @@ async function makePng(canvas) {
 // session did no work at all.
 function provenanceFields() {
 	const text = props.metadata?.text || null;
-	const parsed = text ? parseEiseMetadata(text) : null;
-	// When we asked, the person's answer wins over anything read off the file:
-	// they know whether they re-edited it somewhere else since.
-	const pipeline = props.askPipeline
-		? chosenPipeline.value
-		: props.metadata?.pipeline || parsed?.pipeline || PIPELINE.UNKNOWN;
+	// The field is always on screen and always required, so what it says is
+	// what we record. It may differ from both the session and the file: only
+	// the person knows the whole history of their own image.
+	const pipeline = chosenPipeline.value || PIPELINE.UNKNOWN;
 
 	// Someone who overrides a detected file down to "not made with Eise" is
 	// telling us the chunks are stale. Storing settings underneath that answer
@@ -234,7 +240,7 @@ onBeforeUnmount(() => {
 });
 
 async function submit() {
-	if (props.askPipeline && !chosenPipeline.value) {
+	if (!chosenPipeline.value) {
 		error.value = 'Please say how this image was made';
 		return;
 	}

@@ -52,7 +52,6 @@
 			v-if="uploadCanvas"
 			:canvas="uploadCanvas"
 			:metadata="uploadMetadata"
-			ask-pipeline
 			@close="closeUploadModal"
 			@published="onPublished"
 		/>
