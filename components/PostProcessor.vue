@@ -971,6 +971,17 @@ function roundSetting(value) {
 	return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : value;
 }
 
+// Range inputs bind with plain v-model (only rotation uses .number), so every
+// slider the user has so much as touched holds a STRING from then on. Compared
+// strictly against a numeric default, a slider dragged away and put back would
+// read as changed: "1" !== 1. That would report post-processing on an image
+// nobody processed, and store a settings record full of defaults.
+function normalizeSetting(value, fallback) {
+	if (typeof fallback !== 'number') return value;
+	const n = Number(value);
+	return Number.isFinite(n) ? n : value;
+}
+
 /**
  * Current post-processing parameters, reduced to what differs from default.
  * `applied` is the headline: false means the user exported the image exactly
@@ -992,7 +1003,8 @@ function collectPostSettings() {
 	};
 
 	const settings = {};
-	for (const [key, value] of Object.entries(current)) {
+	for (const [key, raw] of Object.entries(current)) {
+		const value = normalizeSetting(raw, POST_DEFAULTS[key]);
 		if (value !== POST_DEFAULTS[key]) settings[key] = roundSetting(value);
 	}
 
