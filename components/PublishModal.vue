@@ -39,7 +39,8 @@
 
 					<label v-if="askPipeline" class="publish-field">
 						<span class="publish-label">How was this image made? <span class="required">*</span></span>
-						<select v-model="chosenPipeline" :disabled="submitting">
+						<select v-model="chosenPipeline" :disabled="submitting" :class="{ unanswered: !chosenPipeline }">
+							<option value="" disabled>Choose one…</option>
 							<option v-for="opt in PIPELINE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
 						</select>
 					</label>
@@ -123,11 +124,11 @@ let thumbBlob = null;
 // with Eise at all.
 const PIPELINE_OPTIONS = [
 	{ value: PIPELINE.STACKED_POST, label: 'Stacked and post-processed in Eise' },
-	{ value: PIPELINE.STACKED, label: 'Stacked in Eise' },
-	{ value: PIPELINE.POST, label: 'Post-processed in Eise, stacked elsewhere' },
+	{ value: PIPELINE.STACKED, label: 'Stacked in Eise, no post-processing applied' },
+	{ value: PIPELINE.POST, label: 'Stacked elsewhere, then post-processed in Eise' },
 	{ value: PIPELINE.UNKNOWN, label: 'Not made with Eise' },
 ];
-const chosenPipeline = ref(PIPELINE.UNKNOWN);
+const chosenPipeline = ref('');
 // Non-null when the file told us, which is what shows the "read from the file"
 // hint. The user can still override it.
 const detectedPipeline = ref(null);
@@ -148,13 +149,16 @@ function detectPipeline(metadata) {
 watch(() => props.metadata, metadata => {
 	const detected = detectPipeline(metadata);
 	detectedPipeline.value = detected;
-	chosenPipeline.value = detected || PIPELINE.UNKNOWN;
+	// Only the file gets to preselect. With nothing to read, the field stays
+	// empty and the person has to answer it.
+	chosenPipeline.value = detected || '';
 }, { immediate: true });
 
 const today = new Date().toISOString().slice(0, 10);
 
 const canSubmit = computed(() =>
 	name.value.trim().length > 0 &&
+	(!props.askPipeline || !!chosenPipeline.value) &&
 	!submitting.value &&
 	!!props.canvas
 );
@@ -230,6 +234,10 @@ onBeforeUnmount(() => {
 });
 
 async function submit() {
+	if (props.askPipeline && !chosenPipeline.value) {
+		error.value = 'Please say how this image was made';
+		return;
+	}
 	if (!canSubmit.value) return;
 	if (!validAstrobin(astrobinUrl.value.trim())) {
 		error.value = 'Astrobin URL must be a https://astrobin.com/… link';
@@ -443,6 +451,7 @@ function goBack() {
 }
 .publish-field input::placeholder,
 .publish-field textarea::placeholder { color: #5d7580; }
+.publish-field select.unanswered { color: #5d7580; }
 .publish-field input:focus,
 .publish-field select:focus,
 .publish-field textarea:focus {
