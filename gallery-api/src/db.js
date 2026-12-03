@@ -32,6 +32,22 @@ const MIGRATIONS = [
   // scripts/backfill-image-dims.mjs.
   `ALTER TABLE submissions ADD COLUMN width INTEGER`,
   `ALTER TABLE submissions ADD COLUMN height INTEGER`,
+  // How the image was made: 'stacked+postprocessed' | 'stacked' |
+  // 'postprocessed' | 'imported' | 'unknown'. Sent by the client at publish
+  // time, which is the only moment anything knows the answer for certain: both
+  // publish paths encode through the same canvas.toBlob, so the stored PNG
+  // cannot be told apart after the fact. Rows predating this are backfilled
+  // from analytics by scripts/backfill-provenance.mjs, which can only guess
+  // from event timing — hence provenance_source recording which it was.
+  `ALTER TABLE submissions ADD COLUMN pipeline TEXT`,
+  `ALTER TABLE submissions ADD COLUMN provenance_source TEXT`,
+  `CREATE INDEX IF NOT EXISTS idx_submissions_pipeline ON submissions(pipeline)`,
+  // The parameters behind the image, as JSON exactly as it was written into
+  // the PNG's text chunks. Stored as text rather than parsed columns: the
+  // settings vocabulary changes with the app, and the gallery only ever
+  // renders them.
+  `ALTER TABLE submissions ADD COLUMN stack_settings_json TEXT`,
+  `ALTER TABLE submissions ADD COLUMN post_settings_json TEXT`,
 ];
 
 export function createDb(env) {

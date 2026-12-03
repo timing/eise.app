@@ -53,6 +53,29 @@ function validCapturedAt(s) {
   return !isNaN(d.getTime()) && d.getTime() <= Date.now() + 24 * 60 * 60 * 1000;
 }
 
+// Mirrors PIPELINE in utils/eiseMetadata.js. An unrecognised value is stored
+// as 'unknown' rather than rejected: a stale cached client posting a value we
+// retired should still get its image published.
+const PIPELINES = ['stacked+postprocessed', 'stacked', 'postprocessed', 'imported', 'unknown'];
+
+function validPipeline(value) {
+  return PIPELINES.includes(value) ? value : 'unknown';
+}
+
+// Settings arrive as the JSON string that was written into the PNG. Parsed
+// only to confirm it is a JSON object of a sane size, then stored verbatim.
+function validSettingsJson(value, limit = 4000) {
+  const str = (value || '').toString();
+  if (!str || str.length > limit) return null;
+  try {
+    const parsed = JSON.parse(str);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return str;
+  } catch {
+    return null;
+  }
+}
+
 function randId() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -104,6 +127,9 @@ export function createApp(env, deps = {}) {
     const description = (body.description || '').toString().trim();
     const astrobinUrl = (body.astrobin_url || '').toString().trim();
     const capturedAt = (body.captured_at || '').toString().trim();
+    const pipeline = validPipeline((body.pipeline || '').toString().trim());
+    const stackSettings = validSettingsJson(body.stack_settings);
+    const postSettings = validSettingsJson(body.post_settings);
     const image = body.image;
     const thumb = body.thumb;
 
@@ -143,9 +169,9 @@ export function createApp(env, deps = {}) {
     const createdAt = Date.now();
     const { width, height } = pngDimensions(imageBytes);
     await db.execute({
-      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
-      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height],
+      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'client', ?, ?)`,
+      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height, pipeline, stackSettings, postSettings],
     });
 
     return c.json({ id, status: 'pending' }, 201);
@@ -154,7 +180,7 @@ export function createApp(env, deps = {}) {
   // Homepage card. Returns the admin-picked stack, falling back to the newest
   // approved one so the card is never empty before anything is featured.
   app.get('/featured', async c => {
-    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height`;
+    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json`;
     let res = await db.execute({
       sql: `SELECT ${cols} FROM submissions
             WHERE status = 'approved' AND featured_at IS NOT NULL
@@ -174,7 +200,7 @@ export function createApp(env, deps = {}) {
     const limit = Math.min(Number(c.req.query('limit') || 60), 200);
     const offset = Math.max(Number(c.req.query('offset') || 0), 0);
     const res = await db.execute({
-      sql: `SELECT id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height
+      sql: `SELECT id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json
             FROM submissions WHERE status = 'approved'
             ORDER BY approved_at DESC LIMIT ? OFFSET ?`,
       args: [limit, offset],
@@ -278,7 +304,25 @@ function publicRow(row, storage) {
     height: row.height ?? null,
     approved_at: row.approved_at,
     featured: !!row.featured_at,
+    // Null on rows published before provenance existed and not reached by the
+    // backfill. The gallery renders nothing at all rather than guessing.
+    pipeline: row.pipeline ?? null,
+    provenance_source: row.provenance_source ?? null,
+    stack_settings: parseSettings(row.stack_settings_json),
+    post_settings: parseSettings(row.post_settings_json),
   };
+}
+
+// Stored as text, served as an object so the gallery does not parse JSON in a
+// template. A row that somehow holds invalid JSON renders as no settings.
+function parseSettings(json) {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function adminRow(row, storage) {
