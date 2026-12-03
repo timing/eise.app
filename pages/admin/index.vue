@@ -41,6 +41,11 @@
 					<td class="col-status">
 						<span :class="'badge badge-' + item.status">{{ item.status }}</span>
 						<span v-if="item.featured" class="badge badge-featured" title="Shown on the homepage">★ Featured</span>
+						<span
+							class="badge badge-pipeline"
+							:class="{ foreign: pipelineBadge(item).foreign }"
+							:title="pipelineTitle(item)"
+						>{{ pipelineBadge(item).label }}</span>
 					</td>
 					<td class="col-actions">
 						<button v-if="item.status !== 'approved'" class="action approve" @click="act(item.id, 'approve')">Approve</button>
@@ -57,9 +62,35 @@
 
 <script setup>
 import { ref, inject, onMounted, watch } from 'vue';
+import { PIPELINE } from '@/utils/eiseMetadata.js';
 
 const { apiBase, authHeader, logout } = inject('adminAuth');
 const filters = ['pending', 'approved', 'rejected', 'all'];
+
+// How the image was made, short enough for the narrow status column.
+// `foreign` marks the ones that are not Eise work, which is the whole reason
+// this is here: they are the candidates for rejection.
+const PIPELINE_BADGE = {
+	[PIPELINE.STACKED_POST]: { label: 'stacked + processed', foreign: false },
+	[PIPELINE.STACKED]: { label: 'stacked', foreign: false },
+	[PIPELINE.POST]: { label: 'processed', foreign: false },
+	[PIPELINE.IMPORTED]: { label: 'opened only', foreign: true },
+	[PIPELINE.UNKNOWN]: { label: 'not Eise', foreign: true },
+};
+
+function pipelineBadge(item) {
+	// No row at all means it predates the column and the backfill never reached
+	// it, which is different from the backfill having concluded 'unknown'.
+	return PIPELINE_BADGE[item.pipeline] || { label: 'unrecorded', foreign: true };
+}
+
+function pipelineTitle(item) {
+	if (!item.pipeline) return 'No provenance recorded for this submission';
+	const how = item.provenance_source === 'client'
+		? 'Reported by the browser that published it'
+		: 'Reconstructed from site activity, so treat it as a guess';
+	return `${item.pipeline} — ${how}`;
+}
 
 const filter = ref('pending');
 const items = ref([]);
@@ -143,7 +174,7 @@ function formatDate(ts) {
 	width: 90px; height: 90px; object-fit: contain; background: #000;
 	border-radius: 4px; display: block;
 }
-.col-status { width: 100px; }
+.col-status { width: 130px; }
 .col-actions { width: 180px; }
 .submission-title { font-weight: bold; margin-bottom: 2px; }
 .submission-name { color: #666; margin-bottom: 4px; }
@@ -160,6 +191,14 @@ function formatDate(ts) {
 .badge-approved { background: #d6f0d6; color: #2a5a2a; }
 .badge-rejected { background: #f0d6d6; color: #7a2a2a; }
 .badge-featured { background: #f6e3b8; color: #6b4b06; margin-top: 4px; }
+/* How the image was made. Neutral by default; the rejected palette for the
+   ones that are not Eise work, so they stand out in a long pending list. */
+.badge-pipeline {
+	display: block; margin-top: 4px;
+	background: #e8e8e8; color: #333;
+	font-weight: normal; text-transform: none; font-size: 11px;
+}
+.badge-pipeline.foreign { background: #f0d6d6; color: #7a2a2a; }
 .action {
 	display: block; width: 100%; margin-bottom: 4px;
 	padding: 6px 10px; border: none; border-radius: 4px;

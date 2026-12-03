@@ -31,6 +31,9 @@
 					<span class="gallery-card-caption">
 						<span class="card-title">{{ item.title || 'Untitled' }}</span>
 						<span class="card-by">{{ item.name }}</span>
+						<span v-if="pipelineBadge(item)" class="card-provenance">
+							<span class="opt-badge" :class="{ gilt: pipelineBadge(item).strong }">{{ pipelineBadge(item).label }}</span>
+						</span>
 					</span>
 				</button>
 			</div>
@@ -48,6 +51,8 @@
 		<PublishModal
 			v-if="uploadCanvas"
 			:canvas="uploadCanvas"
+			:metadata="uploadMetadata"
+			ask-pipeline
 			@close="closeUploadModal"
 			@published="onPublished"
 		/>
@@ -62,6 +67,20 @@
 					</h3>
 					<p v-if="selected.captured_at" class="lightbox-captured">Captured on {{ formatCapture(selected.captured_at) }}</p>
 					<p v-if="selected.description" class="lightbox-desc">{{ selected.description }}</p>
+					<p v-if="pipelineLabel(selected)" class="lightbox-pipeline">
+						<span class="opt-badge light" :title="pipelineHint(selected)">{{ pipelineLabel(selected) }}</span>
+					</p>
+					<div v-if="settingsGroups(selected).length" class="lightbox-settings">
+						<details v-for="group in settingsGroups(selected)" :key="group.title">
+							<summary>{{ group.title }}</summary>
+							<dl>
+								<div v-for="row in group.rows" :key="row.label" class="setting-row">
+									<dt>{{ row.label }}</dt>
+									<dd>{{ row.value }}</dd>
+								</div>
+							</dl>
+						</details>
+					</div>
 					<p v-if="selected.astrobin_url">
 						<a :href="selected.astrobin_url" target="_blank" rel="noopener">View astronomer on Astrobin →</a>
 					</p>
@@ -78,6 +97,8 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import PublishModal from '@/components/PublishModal.vue';
+import { readImageMetadata } from '@/utils/pngMetadata.js';
+import { PIPELINE, PIPELINE_LABEL, formatSettings } from '@/utils/eiseMetadata.js';
 
 const API_BASE = 'https://gallery.eise.app';
 
@@ -101,6 +122,7 @@ const selected = ref(null);
 
 const uploadInput = ref(null);
 const uploadCanvas = ref(null);
+const uploadMetadata = ref(null);
 const uploadError = ref('');
 
 function triggerUpload() {
@@ -114,6 +136,11 @@ async function handleFileSelect(event) {
 	if (!file) return;
 	uploadError.value = '';
 	try {
+		// Read before drawing: fileToCanvas rasterises through a 2D context,
+		// which keeps the pixels and discards every text and EXIF chunk. An
+		// Eise export uploaded this way used to arrive indistinguishable from
+		// a screenshot; now its own provenance rides along to the gallery row.
+		uploadMetadata.value = await readImageMetadata(new Uint8Array(await file.arrayBuffer()));
 		uploadCanvas.value = await fileToCanvas(file);
 	} catch (e) {
 		uploadError.value = e.message || 'Could not read that image.';
@@ -139,8 +166,46 @@ async function fileToCanvas(file) {
 	}
 }
 
+// Rows published before the client reported provenance were backfilled from
+// analytics event timing, which can only ever reach 'stacked' or
+// 'postprocessed' and never knows whether sliders were touched. 'unknown' is
+// most of the picker uploads, where there is nothing to show at all.
+// Short form for the grid, where there is room for two words at most. Only the
+// claims worth making: 'imported' and 'unknown' say the image was not made
+// here, which is not a label to hang on someone's photo.
+const PIPELINE_BADGE = {
+	[PIPELINE.STACKED_POST]: { label: 'stacked + processed', strong: true },
+	[PIPELINE.STACKED]: { label: 'stacked in Eise', strong: true },
+	[PIPELINE.POST]: { label: 'processed in Eise', strong: false },
+};
+
+function pipelineBadge(item) {
+	return PIPELINE_BADGE[item?.pipeline] || null;
+}
+
+function pipelineLabel(item) {
+	if (!item?.pipeline || item.pipeline === PIPELINE.UNKNOWN) return '';
+	return PIPELINE_LABEL[item.pipeline] || '';
+}
+
+function pipelineHint(item) {
+	return item?.provenance_source === 'analytics_backfill'
+		? 'Reconstructed from site activity, not reported by the browser that published it'
+		: '';
+}
+
+function settingsGroups(item) {
+	const groups = [];
+	const stack = formatSettings(item?.stack_settings);
+	if (stack.length) groups.push({ title: 'Stacking settings', rows: stack });
+	const post = formatSettings(item?.post_settings);
+	if (post.length) groups.push({ title: 'Post-processing settings', rows: post });
+	return groups;
+}
+
 function closeUploadModal() {
 	uploadCanvas.value = null;
+	uploadMetadata.value = null;
 }
 
 function onPublished() {
@@ -193,11 +258,21 @@ function formatCapture(iso) {
 }
 
 function cardTitle(item) {
-	return item.title ? `${item.title} by ${item.name}` : `by ${item.name}`;
+	const base = item.title ? `${item.title} by ${item.name}` : `by ${item.name}`;
+	const badge = pipelineBadge(item);
+	return badge ? `${base} — ${badge.label}` : base;
 }
 
 function cardAlt(item) {
-	return `${item.title || 'Planetary stack'} by ${item.name}, stacked with Eise.app`;
+	// This used to claim "stacked with Eise.app" for every image. The pipeline
+	// column now contradicts that for the ones that were only post-processed
+	// here or merely uploaded, and alt text that describes the picture wrongly
+	// is worse than alt text that describes it plainly.
+	const subject = `${item.title || 'Planetary stack'} by ${item.name}`;
+	if (item.pipeline === PIPELINE.STACKED_POST) return `${subject}, stacked and post-processed with Eise.app`;
+	if (item.pipeline === PIPELINE.STACKED) return `${subject}, stacked with Eise.app`;
+	if (item.pipeline === PIPELINE.POST) return `${subject}, post-processed with Eise.app`;
+	return subject;
 }
 
 // PublishModal caps the thumb at 400px on its longest edge and never upscales
@@ -397,6 +472,16 @@ useHead({
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+/* Its own full-width row under the title and author, so the pill never
+   competes with the title's ellipsis or push the author onto a line of its
+   own. The wrapper takes the row; the pill inside still hugs its text. */
+.card-provenance {
+	flex: 0 0 100%;
+	margin-top: 1px;
+}
+.card-provenance .opt-badge {
+	margin-left: 0;
+}
 /* Never shrinks, so a long author name wraps to its own line (pushed right by
    margin-left: auto) instead of being ellipsised down to a single letter. */
 .card-by {
@@ -493,6 +578,51 @@ useHead({
 	margin: 0 0 12px 0;
 	font-size: 14px;
 }
+.lightbox-pipeline {
+	margin: 0 0 12px 0;
+}
+/* The global pill carries a left margin for inline use after a label; here it
+   starts the line. */
+.lightbox-pipeline .opt-badge {
+	margin-left: 0;
+}
+.lightbox-settings {
+	margin: 0 0 14px 0;
+}
+.lightbox-settings details {
+	border-top: 1px solid #eee;
+	padding: 8px 0 0 0;
+}
+.lightbox-settings summary {
+	cursor: pointer;
+	color: #666;
+	font-size: 13px;
+	font-weight: bold;
+	padding: 2px 0;
+}
+.lightbox-settings dl {
+	margin: 8px 0 4px 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 2px 20px;
+}
+.setting-row {
+	display: flex;
+	justify-content: space-between;
+	gap: 10px;
+	font-size: 13px;
+	padding: 3px 0;
+	border-bottom: 1px solid #f4f4f4;
+}
+.setting-row dt {
+	color: #888;
+}
+.setting-row dd {
+	margin: 0;
+	color: #444;
+	font-family: var(--eise-mono);
+}
+
 .lightbox-footer {
 	display: flex;
 	justify-content: space-between;

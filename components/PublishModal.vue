@@ -37,6 +37,16 @@
 						</label>
 					</div>
 
+					<label v-if="askPipeline" class="publish-field">
+						<span class="publish-label">How was this image made? <span class="required">*</span></span>
+						<select v-model="chosenPipeline" :disabled="submitting">
+							<option v-for="opt in PIPELINE_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+						</select>
+					</label>
+					<p v-if="askPipeline && detectedPipeline" class="publish-field-help">
+						Read from the file's own Eise metadata. Change it if that's not right.
+					</p>
+
 					<label class="publish-field">
 						<span class="publish-label">Capture details <span class="optional">(optional)</span></span>
 						<textarea v-model="description" maxlength="2000" rows="4" :disabled="submitting" placeholder="Telescope, camera, seeing conditions, notes..."></textarea>
@@ -72,9 +82,21 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { writePngMetadataToBlob } from '@/utils/pngMetadata.js';
+import { PIPELINE, KEYS, parseEiseMetadata } from '@/utils/eiseMetadata.js';
 
 const props = defineProps({
 	canvas: { type: null, default: null },
+	// { text, exif, pipeline } from utils/eiseMetadata.js. The canvas is pixels
+	// only — re-drawing an image through a 2D context throws every chunk away —
+	// so provenance has to be handed in alongside it, both to stamp onto the
+	// uploaded PNG and to record on the gallery row.
+	metadata: { type: Object, default: null },
+	// Set on the gallery's "upload an Eise stack" path, where this session did
+	// none of the work and the only evidence is whatever metadata the file
+	// carries. The post-processor knows the answer for certain and passes it in
+	// `metadata` instead, so it never asks.
+	askPipeline: { type: Boolean, default: false },
 	// Opened from the export modal rather than the toolbar, so the secondary
 	// button returns there instead of dropping the user back on the image with
 	// the export flow abandoned.
@@ -94,6 +116,40 @@ const submitted = ref(false);
 const error = ref('');
 const previewUrl = ref('');
 let thumbBlob = null;
+
+// Four, not three: "post-processed here but stacked elsewhere" is a real and
+// common route (the backfill found 39 of them, several with AutoStakkert and
+// PIPP filenames). Without it those uploads have to claim they were not made
+// with Eise at all.
+const PIPELINE_OPTIONS = [
+	{ value: PIPELINE.STACKED_POST, label: 'Stacked and post-processed in Eise' },
+	{ value: PIPELINE.STACKED, label: 'Stacked in Eise' },
+	{ value: PIPELINE.POST, label: 'Post-processed in Eise, stacked elsewhere' },
+	{ value: PIPELINE.UNKNOWN, label: 'Not made with Eise' },
+];
+const chosenPipeline = ref(PIPELINE.UNKNOWN);
+// Non-null when the file told us, which is what shows the "read from the file"
+// hint. The user can still override it.
+const detectedPipeline = ref(null);
+
+// An Eise export carries its own provenance in a PNG text chunk, so a file the
+// user stacked here months ago and is uploading now preselects itself.
+// `imported` is excluded on purpose: it means the post-processor merely opened
+// the file once and nothing was applied, which is not a claim worth
+// preselecting on someone's behalf.
+function detectPipeline(metadata) {
+	const parsed = metadata?.text ? parseEiseMetadata(metadata.text) : null;
+	const pipeline = parsed?.pipeline;
+	return PIPELINE_OPTIONS.some(o => o.value === pipeline) && pipeline !== PIPELINE.UNKNOWN
+		? pipeline
+		: null;
+}
+
+watch(() => props.metadata, metadata => {
+	const detected = detectPipeline(metadata);
+	detectedPipeline.value = detected;
+	chosenPipeline.value = detected || PIPELINE.UNKNOWN;
+}, { immediate: true });
 
 const today = new Date().toISOString().slice(0, 10);
 
@@ -123,8 +179,33 @@ async function makeThumb(canvas) {
 	return await off.convertToBlob({ type: 'image/webp', quality: 0.85 });
 }
 
-function makePng(canvas) {
-	return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+async function makePng(canvas) {
+	const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+	if (!blob || !props.metadata) return blob;
+	return await writePngMetadataToBlob(blob, props.metadata);
+}
+
+// What the gallery row records. Falls back to the metadata's own pipeline for
+// the "upload an Eise stack" path, where the file speaks for itself and this
+// session did no work at all.
+function provenanceFields() {
+	const text = props.metadata?.text || null;
+	const parsed = text ? parseEiseMetadata(text) : null;
+	// When we asked, the person's answer wins over anything read off the file:
+	// they know whether they re-edited it somewhere else since.
+	const pipeline = props.askPipeline
+		? chosenPipeline.value
+		: props.metadata?.pipeline || parsed?.pipeline || PIPELINE.UNKNOWN;
+
+	// Someone who overrides a detected file down to "not made with Eise" is
+	// telling us the chunks are stale. Storing settings underneath that answer
+	// would contradict it on the gallery page.
+	const keepSettings = pipeline !== PIPELINE.UNKNOWN;
+	return {
+		pipeline,
+		stack_settings: keepSettings ? (text?.[KEYS.stack] || '') : '',
+		post_settings: keepSettings ? (text?.[KEYS.post] || '') : '',
+	};
 }
 
 async function refreshPreview(c) {
@@ -167,6 +248,10 @@ async function submit() {
 		fd.set('captured_at', capturedAt.value);
 		fd.set('image', image, 'stack.png');
 		fd.set('thumb', thumb, 'thumb.webp');
+		const provenance = provenanceFields();
+		fd.set('pipeline', provenance.pipeline);
+		fd.set('stack_settings', provenance.stack_settings);
+		fd.set('post_settings', provenance.post_settings);
 		const res = await fetch(`${API_BASE}/submissions`, { method: 'POST', body: fd });
 		if (!res.ok) {
 			const body = await res.json().catch(() => ({}));
@@ -335,6 +420,7 @@ function goBack() {
 }
 .publish-field .required { color: var(--eise-gilt-lt); }
 .publish-field input,
+.publish-field select,
 .publish-field textarea {
 	width: 100%;
 	box-sizing: border-box;
@@ -347,7 +433,8 @@ function goBack() {
 	font-family: inherit;
 	font-size: 14px;
 }
-.publish-field input[type="date"] { color-scheme: dark; }
+.publish-field input[type="date"],
+.publish-field select { color-scheme: dark; }
 .publish-field textarea {
 	height: auto;
 	padding: 9px 11px;
@@ -357,11 +444,13 @@ function goBack() {
 .publish-field input::placeholder,
 .publish-field textarea::placeholder { color: #5d7580; }
 .publish-field input:focus,
+.publish-field select:focus,
 .publish-field textarea:focus {
 	outline: none;
 	border-color: rgba(217, 169, 74, 0.6);
 }
 .publish-field input:disabled,
+.publish-field select:disabled,
 .publish-field textarea:disabled { opacity: 0.55; }
 .publish-field-help {
 	margin: -6px 0 0;
