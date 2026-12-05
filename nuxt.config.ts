@@ -1,6 +1,7 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 // also trying to fix this: https://github.com/nuxt/nuxt/issues/22141
 
+import { readFileSync } from 'node:fs';
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 
 // Cloudflare Pages sets CF_PAGES_BRANCH during build
@@ -51,8 +52,39 @@ const sentryUploadEnabled = !!process.env.SENTRY_AUTH_TOKEN;
 // deploy invalidates them all in lockstep.
 const buildTimestamp = Date.now();
 
+// Gallery image pages are prerendered from the sitemap that `pregenerate` has
+// already written, rather than from a second call to the gallery API. The
+// sitemap is then the single source of truth for both, so the two can never
+// disagree: an API outage during the build leaves the images out of both, which
+// is recoverable, instead of listing 124 URLs that were never rendered.
+//
+// Missing or empty file is not an error. `nuxt dev` prerenders nothing, and a
+// bare `nuxt generate` without the npm pregenerate step still builds the site,
+// just without image pages. They stay reachable either way: config/
+// cloudflare_redirects.txt sends any unmatched /gallery/* to the app shell,
+// which fetches the image client-side.
+function prerenderedGalleryRoutes() {
+	try {
+		const xml = readFileSync(new URL('./public/sitemap.xml', import.meta.url), 'utf8');
+		const routes = [...xml.matchAll(/<loc>https:\/\/eise\.app(\/gallery\/[^<]+)<\/loc>/g)]
+			.map(m => m[1])
+			.filter(r => r !== '/gallery/');
+		if (routes.length) console.log(`[nuxt.config] prerendering ${routes.length} gallery image pages`);
+		return routes;
+	} catch {
+		console.warn('[nuxt.config] no sitemap.xml yet, skipping gallery image prerender');
+		return [];
+	}
+}
+
 export default defineNuxtConfig({
 	devtools: { enabled: true },
+	hooks: {
+		'nitro:config'(nitro) {
+			nitro.prerender ||= {};
+			nitro.prerender.routes = [...(nitro.prerender.routes || []), ...prerenderedGalleryRoutes()];
+		},
+	},
 	app: {
 		head: {
 			// No sitewide rel="alternate" type="text/markdown" here: that would

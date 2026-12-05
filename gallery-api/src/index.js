@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import { createDb, initSchema } from './db.js';
 import { createStorage } from './storage.js';
 import { adminAuth } from './auth.js';
+import { makeSlugUnique, slugIdPrefix } from './slug.js';
 import { createAnalyticsDb, initAnalyticsSchema } from './analytics/db.js';
 import { createAnalyticsRoutes } from './analytics/routes.js';
 import { createAnalyticsAdminRoutes } from './analytics/adminRoutes.js';
@@ -168,10 +169,17 @@ export function createApp(env, deps = {}) {
 
     const createdAt = Date.now();
     const { width, height } = pngDimensions(imageBytes);
+    // Minted at publish, not at approval: the URL is then fixed from the moment
+    // the row exists, so nothing that links to it can ever point at a slug the
+    // row later changes out from under.
+    const slug = await makeSlugUnique({ id, title, name }, async candidate => {
+      const hit = await db.execute({ sql: `SELECT 1 FROM submissions WHERE slug = ?`, args: [candidate] });
+      return hit.rows.length > 0;
+    });
     await db.execute({
-      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'client', ?, ?)`,
-      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height, pipeline, stackSettings, postSettings],
+      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'client', ?, ?, ?)`,
+      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height, pipeline, stackSettings, postSettings, slug],
     });
 
     return c.json({ id, status: 'pending' }, 201);
@@ -180,7 +188,7 @@ export function createApp(env, deps = {}) {
   // Homepage card. Returns the admin-picked stack, falling back to the newest
   // approved one so the card is never empty before anything is featured.
   app.get('/featured', async c => {
-    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json`;
+    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
     let res = await db.execute({
       sql: `SELECT ${cols} FROM submissions
             WHERE status = 'approved' AND featured_at IS NOT NULL
@@ -200,12 +208,64 @@ export function createApp(env, deps = {}) {
     const limit = Math.min(Number(c.req.query('limit') || 60), 200);
     const offset = Math.max(Number(c.req.query('offset') || 0), 0);
     const res = await db.execute({
-      sql: `SELECT id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json
+      sql: `SELECT id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug
             FROM submissions WHERE status = 'approved'
             ORDER BY approved_at DESC LIMIT ? OFFSET ?`,
       args: [limit, offset],
     });
     return c.json({ items: res.rows.map(row => publicRow(row, storage)) });
+  });
+
+  // One image, for its own page. Approved only: this is the public route, and
+  // a pending or rejected row having a URL would publish it early.
+  //
+  // Resolution is two-step on purpose. The exact slug is tried first, then the
+  // hex id prefix the slug ends in, so a link shared before a title was fixed
+  // still lands on the right image instead of 404ing. When the two disagree the
+  // response says so, and the page canonicals to `item.slug`.
+  app.get('/submissions/:slug', async c => {
+    const requested = c.req.param('slug');
+    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
+
+    let res = await db.execute({
+      sql: `SELECT ${cols} FROM submissions WHERE slug = ? AND status = 'approved'`,
+      args: [requested],
+    });
+    if (!res.rows[0]) {
+      const prefix = slugIdPrefix(requested);
+      if (prefix) {
+        res = await db.execute({
+          sql: `SELECT ${cols} FROM submissions WHERE id LIKE ? AND status = 'approved' LIMIT 2`,
+          args: [`${prefix}%`],
+        });
+        // Two hits means the prefix is ambiguous, which the UNIQUE slug index
+        // cannot happen for a stored slug but could for a hand-shortened one.
+        if (res.rows.length !== 1) res = { rows: [] };
+      }
+    }
+    const row = res.rows[0];
+    if (!row) return c.json({ error: 'not found' }, 404);
+
+    // Neighbours in the grid's own order (approved_at DESC), so the arrows on
+    // the page walk the gallery exactly as it reads. Ties break by id so the
+    // walk is stable and cannot loop between two rows approved in the same ms.
+    const neighbour = async (op, dir) => {
+      const r = await db.execute({
+        sql: `SELECT id, name, title, thumb_path, slug FROM submissions
+              WHERE status = 'approved'
+                AND (approved_at, id) ${op} (?, ?)
+              ORDER BY approved_at ${dir}, id ${dir} LIMIT 1`,
+        args: [row.approved_at, row.id],
+      });
+      return r.rows[0] ? neighbourRow(r.rows[0], storage) : null;
+    };
+    return c.json({
+      item: publicRow(row, storage),
+      // Newer is up the grid, older is down it.
+      prev: await neighbour('>', 'ASC'),
+      next: await neighbour('<', 'DESC'),
+      canonical: row.slug !== requested,
+    });
   });
 
   const admin = new Hono();
@@ -256,6 +316,33 @@ export function createApp(env, deps = {}) {
     await db.execute({ sql: `UPDATE submissions SET featured_at = NULL WHERE featured_at IS NOT NULL` });
     await db.execute({ sql: `UPDATE submissions SET featured_at = ? WHERE id = ?`, args: [Date.now(), id] });
     return c.json({ ok: true });
+  });
+
+  // The admin's own verdict on how an image was made. The client's report is
+  // right whenever it exists, but most rows are backfilled guesses or predate
+  // provenance entirely, and the admin sometimes simply knows better - a
+  // regular who published through the gallery picker still stacked it here.
+  // Marked provenance_source='admin' so it outranks both: the backfill skips
+  // these rows, and the gallery drops its "reconstructed" caveat.
+  //
+  // Only the pipeline is editable. Stored settings are left alone, since
+  // nothing here can reconstruct parameters nobody recorded, and the rows
+  // worth correcting are exactly the ones that never had any.
+  admin.post('/submissions/:id/pipeline', async c => {
+    const id = c.req.param('id');
+    let body = {};
+    try { body = await c.req.json(); } catch { /* handled by the check below */ }
+    const pipeline = (body?.pipeline || '').toString();
+    // Unlike the publish path, an unrecognised value is an error rather than
+    // 'unknown': this comes from our own select, so a bad one is a bug and
+    // silently storing 'unknown' would look like a successful edit.
+    if (!PIPELINES.includes(pipeline)) return c.json({ error: 'invalid pipeline' }, 400);
+    const res = await db.execute({
+      sql: `UPDATE submissions SET pipeline = ?, provenance_source = 'admin' WHERE id = ?`,
+      args: [pipeline, id],
+    });
+    if (!res.rowsAffected) return c.json({ error: 'not found' }, 404);
+    return c.json({ ok: true, pipeline });
   });
 
   admin.post('/submissions/:id/unfeature', async c => {
@@ -310,6 +397,9 @@ function publicRow(row, storage) {
     provenance_source: row.provenance_source ?? null,
     stack_settings: parseSettings(row.stack_settings_json),
     post_settings: parseSettings(row.post_settings_json),
+    // Null only on rows the backfill has not reached; the gallery falls back to
+    // linking by id so no card is ever unclickable.
+    slug: row.slug ?? null,
   };
 }
 
@@ -323,6 +413,17 @@ function parseSettings(json) {
   } catch {
     return null;
   }
+}
+
+// Just enough for a prev/next link: a label and a thumbnail to preview it.
+function neighbourRow(row, storage) {
+  return {
+    id: row.id,
+    slug: row.slug ?? null,
+    title: row.title,
+    name: row.name,
+    thumb_url: storage.publicUrlFor(row.thumb_path),
+  };
 }
 
 function adminRow(row, storage) {

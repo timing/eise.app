@@ -122,16 +122,22 @@ if (violations.length) {
 	process.exit(1);
 }
 
-// Gallery images, attached to /gallery/ as <image:image> entries so Google
-// Images can discover them without crawling and rendering the page first.
+// Gallery images, each as its own <url> for its own page, with the photo
+// attached as an <image:image> on that entry.
 //
-// Deliberately fail-soft: a sitemap missing its image block is a minor SEO
-// loss, while a failed build over a third-party fetch is an outage. If the API
-// is unreachable we warn loudly and emit the plain sitemap.
+// They used to hang off /gallery/ in one block of 124, which was the right
+// shape when the grid's lightbox was the only way to see an image and no image
+// had a URL of its own. Now each has a page, and Google's guidance is to list
+// an image under the page that displays it, so a per-image <url> is both more
+// accurate and worth far more: a page that can rank for "Saturn by <name>"
+// rather than 124 photos competing for one listing.
 //
-// Google caps this at 1,000 images per URL. We are well under; revisit if the
-// gallery ever approaches it, and note that per-image pages (see
-// GALLERY_SEO_PLAN.md item 3) would move these entries to their own URLs.
+// Deliberately fail-soft: a sitemap missing its images is a minor SEO loss,
+// while a failed build over a third-party fetch is an outage. If the API is
+// unreachable we warn loudly and emit the plain sitemap. Note that the
+// prerender hook in nuxt.config.ts reads this file back, so an API outage
+// consistently yields neither sitemap entries nor prerendered pages, rather
+// than one without the other.
 const GALLERY_API = 'https://gallery.eise.app/submissions?limit=200';
 
 function xmlEscape(s) {
@@ -154,28 +160,43 @@ async function galleryImages() {
 }
 
 const images = await galleryImages();
-const imageBlock = images
+
+// A row with no slug cannot be linked to, so it gets no entry. The backfill
+// gave all 181 one, and the API mints one at publish, so this should stay at
+// zero; it is here so a future gap degrades to a missing entry and not to a
+// sitemap full of /gallery/undefined/.
+const unslugged = images.filter((i) => !i.slug).length;
+if (unslugged) console.warn(`\nWARNING: ${unslugged} gallery images have no slug and are omitted.`);
+
+const imageUrls = images
+	.filter((i) => i.slug)
 	.map((i) => {
 		const title = i.title ? `${i.title} by ${i.name}` : `Planetary stack by ${i.name}`;
-		return `\t\t<image:image>\n` +
+		const lastmod = i.approved_at
+			? `\n\t\t<lastmod>${new Date(Number(i.approved_at)).toISOString().slice(0, 10)}</lastmod>`
+			: '';
+		return `\t<url>\n` +
+			`\t\t<loc>${BASE_URL}/gallery/${xmlEscape(i.slug)}/</loc>${lastmod}\n` +
+			`\t\t<image:image>\n` +
 			`\t\t\t<image:loc>${xmlEscape(i.image_url)}</image:loc>\n` +
 			`\t\t\t<image:title>${xmlEscape(title)}</image:title>\n` +
-			`\t\t</image:image>`;
-	})
-	.join('\n');
+			(i.description ? `\t\t\t<image:caption>${xmlEscape(i.description.slice(0, 300))}</image:caption>\n` : '') +
+			`\t\t</image:image>\n` +
+			`\t</url>`;
+	});
 
 const xml =
 	`<?xml version="1.0" encoding="UTF-8"?>\n` +
 	`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n` +
 	`        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
-	routes.map((r) => {
-		const extra = r === '/gallery/' && imageBlock ? `\n${imageBlock}` : '';
-		return `\t<url>\n\t\t<loc>${BASE_URL}${r}</loc>${extra}\n\t</url>`;
-	}).join('\n') +
+	[
+		...routes.map((r) => `\t<url>\n\t\t<loc>${BASE_URL}${r}</loc>\n\t</url>`),
+		...imageUrls,
+	].join('\n') +
 	`\n</urlset>\n`;
 
 await fs.writeFile(OUT_PATH, xml);
-console.log(`Wrote ${routes.length} routes to ${path.relative(repoRoot, OUT_PATH)}`);
+console.log(`Wrote ${routes.length} routes + ${imageUrls.length} gallery images to ${path.relative(repoRoot, OUT_PATH)}`);
 for (const r of routes) console.log(`  ${r}`);
 if (skipped.length) {
 	console.log(`\nSkipped ${skipped.length}:`);

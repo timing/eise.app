@@ -12,13 +12,20 @@
 
 			<div v-if="loading" class="gallery-msg">Loading gallery…</div>
 			<div v-else-if="error" class="gallery-msg error">{{ error }}</div>
+			<!-- An empty page two is a different situation from an empty gallery,
+			     and saying "be the first" to someone looking at page 4 of 3 is
+			     nonsense. -->
+			<div v-else-if="items.length === 0 && page > 1" class="gallery-msg">
+				<p>Nothing on page {{ page }}.</p>
+				<p><NuxtLink :to="pageHref(1)">Back to the first page</NuxtLink></p>
+			</div>
 			<div v-else-if="items.length === 0" class="gallery-msg">
 				No published stacks yet — the gallery just launched on 16 August 2026. Be the first.
 			</div>
 
 			<div v-else class="gallery-grid">
-				<button v-for="item in items" :key="item.id" class="gallery-card" @click="selected = item" :title="cardTitle(item)">
-					<span class="gallery-card-frame">
+				<NuxtLink v-for="item in items" :key="item.id" class="gallery-card" :to="imageHref(item)" :title="cardTitle(item)">
+					<div class="gallery-card-frame">
 						<img
 						:src="item.thumb_url"
 						:srcset="cardSrcset(item)"
@@ -27,16 +34,38 @@
 						:height="item.height || null"
 						:alt="cardAlt(item)"
 						loading="lazy" decoding="async" />
-					</span>
-					<span class="gallery-card-caption">
-						<span class="card-title">{{ item.title || 'Untitled' }}</span>
+					</div>
+					<!-- A real heading per card: the grid is a list of 124 images and
+					     each one now has a page, so an outline of h1 + one h2 per
+					     image is what a crawler should see. Also makes the grid
+					     navigable by heading in a screen reader. Spans cannot carry
+					     a heading anyway: they are phrasing content. -->
+					<div class="gallery-card-caption">
+						<h2 class="card-title">{{ item.title || 'Untitled' }}</h2>
 						<span class="card-by">{{ item.name }}</span>
 						<span v-if="pipelineBadge(item)" class="card-provenance">
 							<span class="opt-badge" :class="{ gilt: pipelineBadge(item).strong }">{{ pipelineBadge(item).label }}</span>
 						</span>
-					</span>
-				</button>
+					</div>
+				</NuxtLink>
 			</div>
+
+			<!-- Real links, not buttons: each page is a URL that can be shared,
+			     bookmarked and crawled. ?page=1 is never linked, so page one keeps
+			     a single address. -->
+			<nav v-if="items.length && (page > 1 || hasMore)" class="pager" aria-label="Gallery pages">
+				<NuxtLink v-if="page > 1" :to="pageHref(page - 1)" class="pager-link" rel="prev">
+					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+					Newer
+				</NuxtLink>
+				<span v-else class="pager-spacer" />
+				<span class="pager-position">Page {{ page }}</span>
+				<NuxtLink v-if="hasMore" :to="pageHref(page + 1)" class="pager-link" rel="next">
+					Older
+					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 5l7 7-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+				</NuxtLink>
+				<span v-else class="pager-spacer" />
+			</nav>
 
 			<div class="gallery-cta">
 				<h3>Show off your work</h3>
@@ -56,48 +85,15 @@
 			@published="onPublished"
 		/>
 
-		<div v-if="selected" class="lightbox" @click.self="selected = null">
-			<div class="lightbox-panel">
-				<img :src="selected.image_url" :alt="cardAlt(selected)" />
-				<div class="lightbox-meta">
-					<h3>
-						<span v-if="selected.title" class="lightbox-title">{{ selected.title }}</span>
-						<span class="lightbox-by">by {{ selected.name }}</span>
-					</h3>
-					<p v-if="selected.captured_at" class="lightbox-captured">Captured on {{ formatCapture(selected.captured_at) }}</p>
-					<p v-if="selected.description" class="lightbox-desc">{{ selected.description }}</p>
-					<p v-if="pipelineLabel(selected)" class="lightbox-pipeline">
-						<span class="opt-badge light" :title="pipelineHint(selected)">{{ pipelineLabel(selected) }}</span>
-					</p>
-					<div v-if="settingsGroups(selected).length" class="lightbox-settings">
-						<details v-for="group in settingsGroups(selected)" :key="group.title">
-							<summary>{{ group.title }}</summary>
-							<dl>
-								<div v-for="row in group.rows" :key="row.label" class="setting-row">
-									<dt>{{ row.label }}</dt>
-									<dd>{{ row.value }}</dd>
-								</div>
-							</dl>
-						</details>
-					</div>
-					<p v-if="selected.astrobin_url">
-						<a :href="selected.astrobin_url" target="_blank" rel="noopener">View astronomer on Astrobin →</a>
-					</p>
-					<div class="lightbox-footer">
-						<a :href="selected.image_url" target="_blank" rel="noopener" class="download-link">⬇ Full resolution</a>
-						<button class="close-btn" @click="selected = null">Close</button>
-					</div>
-				</div>
-			</div>
-		</div>
 	</div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, watch, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import PublishModal from '@/components/PublishModal.vue';
 import { readImageMetadata } from '@/utils/pngMetadata.js';
-import { PIPELINE, PIPELINE_LABEL, formatSettings } from '@/utils/eiseMetadata.js';
+import { PIPELINE } from '@/utils/eiseMetadata.js';
 
 const API_BASE = 'https://gallery.eise.app';
 
@@ -105,19 +101,50 @@ const API_BASE = 'https://gallery.eise.app';
 // names, thumbnails) instead of a "Loading…" placeholder. Crawlers that do not
 // execute JS still see the gallery. Wrapped in try/catch: a gallery-api hiccup
 // must never fail the whole site build, it just falls back to the client fetch.
+// One page of cards. 124 approved images is already more than anyone scrolls
+// through, and every thumbnail is a request.
+const PAGE_SIZE = 60;
+
+const route = useRoute();
+// ?page=1 is the same list as ?page= absent, so it is normalised away rather
+// than becoming a second URL for one page of results.
+const page = computed(() => Math.max(1, Math.floor(Number(route.query.page)) || 1));
+
+// One past the page is fetched and never rendered: it is how the pager knows
+// whether an Older button belongs on screen, without the API having to count
+// the whole table on an endpoint that already cold-starts at over a second.
+async function fetchPage(n) {
+	const offset = (n - 1) * PAGE_SIZE;
+	const body = await $fetch(`${API_BASE}/submissions?limit=${PAGE_SIZE + 1}&offset=${offset}`);
+	const rows = body?.items || [];
+	return { items: rows.slice(0, PAGE_SIZE), hasMore: rows.length > PAGE_SIZE };
+}
+
 const { data: prerendered } = await useAsyncData('gallery-submissions', async () => {
 	try {
-		const body = await $fetch(`${API_BASE}/submissions`);
-		return body?.items || [];
+		return await fetchPage(page.value);
 	} catch {
-		return [];
+		// null, not an empty page: the difference decides whether the client
+		// shows "Loading…" and retries, or accepts that this page has no cards.
+		return null;
 	}
-});
+}, { watch: [page] });
 
-const items = ref(prerendered.value || []);
-const loading = ref(items.value.length === 0);
+const items = ref(prerendered.value?.items || []);
+const hasMore = ref(!!prerendered.value?.hasMore);
+// Only when the build-time fetch failed outright. An empty page 4 of 3 is a
+// finished answer, not a page still loading.
+const loading = ref(prerendered.value === null);
 const error = ref('');
-const selected = ref(null);
+
+// Only this page's slice ever lives in `items`, so a page change replaces it
+// wholesale rather than merging. The merge below is for the refresh of a page
+// already on screen, where preserving card order matters.
+watch(prerendered, fresh => {
+	items.value = fresh?.items || [];
+	hasMore.value = !!fresh?.hasMore;
+	loading.value = fresh === null;
+});
 
 const uploadInput = ref(null);
 const uploadCanvas = ref(null);
@@ -182,25 +209,8 @@ function pipelineBadge(item) {
 	return PIPELINE_BADGE[item?.pipeline] || null;
 }
 
-function pipelineLabel(item) {
-	if (!item?.pipeline || item.pipeline === PIPELINE.UNKNOWN) return '';
-	return PIPELINE_LABEL[item.pipeline] || '';
-}
 
-function pipelineHint(item) {
-	return item?.provenance_source === 'analytics_backfill'
-		? 'Reconstructed from site activity, not reported by the browser that published it'
-		: '';
-}
 
-function settingsGroups(item) {
-	const groups = [];
-	const stack = formatSettings(item?.stack_settings);
-	if (stack.length) groups.push({ title: 'Stacking settings', rows: stack });
-	const post = formatSettings(item?.post_settings);
-	if (post.length) groups.push({ title: 'Post-processing settings', rows: post });
-	return groups;
-}
 
 function closeUploadModal() {
 	uploadCanvas.value = null;
@@ -239,10 +249,9 @@ function mergePreservingOrder(current, fresh) {
 // nothing to show, otherwise the snapshot stays on screen.
 onMounted(async () => {
 	try {
-		const res = await fetch(`${API_BASE}/submissions`);
-		if (!res.ok) throw new Error(`Failed to load gallery (${res.status})`);
-		const body = await res.json();
-		items.value = mergePreservingOrder(items.value, body.items || []);
+		const fresh = await fetchPage(page.value);
+		items.value = mergePreservingOrder(items.value, fresh.items);
+		hasMore.value = fresh.hasMore;
 	} catch (e) {
 		if (items.value.length === 0) error.value = e.message;
 	} finally {
@@ -250,10 +259,17 @@ onMounted(async () => {
 	}
 });
 
-function formatCapture(iso) {
-	const d = new Date(iso + 'T00:00:00Z');
-	if (isNaN(d.getTime())) return iso;
-	return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+
+// Every row has a slug, including the 181 the backfill filled in, so this is
+// the normal path. The id is a working fallback rather than a dead card: the
+// API resolves a bare id the same way it resolves a slug's hex tail.
+// Page one is the bare /gallery/, every other page carries ?page=N.
+function pageHref(n) {
+	return n <= 1 ? { path: '/gallery/' } : { path: '/gallery/', query: { page: String(n) } };
+}
+
+function imageHref(item) {
+	return `/gallery/${item.slug || item.id}/`;
 }
 
 function cardTitle(item) {
@@ -288,7 +304,7 @@ function thumbWidth(item) {
 // at roughly 210-300px, so a 2x display asks for ~500-600px, which the 400px
 // thumb cannot serve — the browser would then take the original, and 17 of the
 // 82 approved stacks are over 1600px wide (up to 5088px / 7.4 MB). Those still
-// reach Google through the JSON-LD contentUrl and the lightbox, just not as a
+// reach Google through the JSON-LD contentUrl and the image page, just not as a
 // thumbnail-grid download. Measured in gallery-api/scripts/gallery-image-dims.mjs.
 const MAX_SRCSET_WIDTH = 1600;
 
@@ -310,12 +326,15 @@ const galleryLd = {
 	name: 'Eise Gallery',
 	url: 'https://eise.app/gallery/',
 	description: 'Community-published planetary stacks made with Eise.app.',
-	associatedMedia: (prerendered.value || []).map(item => ({
+	associatedMedia: (prerendered.value?.items || []).map(item => ({
 		'@type': 'ImageObject',
 		name: item.title || `Planetary stack by ${item.name}`,
 		...(item.description ? { description: item.description } : {}),
 		contentUrl: item.image_url,
 		thumbnailUrl: item.thumb_url,
+		// Each image has its own page now, so point at it rather than leaving
+		// the photo's only address a raw file on the CDN.
+		...(item.slug ? { url: `https://eise.app/gallery/${item.slug}/` } : {}),
 		// Google Images uses dimensions to judge whether an image clears its
 		// quality bar, so state them rather than making it fetch to find out.
 		...(item.width && item.height ? { width: item.width, height: item.height } : {}),
@@ -325,14 +344,34 @@ const galleryLd = {
 	})),
 };
 
-useHead({
-	title: 'Gallery — Eise.app',
-	meta: [
-		{ name: 'description', content: 'Community-published planetary stacks of Jupiter, Saturn, Mars and the Moon, made in the browser with Eise.app.' },
-	],
-	script: [
-		{ type: 'application/ld+json', innerHTML: JSON.stringify(galleryLd) },
-	],
+useHead(() => {
+	const base = 'https://eise.app/gallery/';
+	const url = page.value > 1 ? `${base}?page=${page.value}` : base;
+	return {
+		// Distinct per page, so page two is not a duplicate title competing with
+		// page one in search results.
+		title: page.value > 1 ? `Gallery, page ${page.value} — Eise.app` : 'Gallery — Eise.app',
+		meta: [
+			{ name: 'description', content: 'Community-published planetary stacks of Jupiter, Saturn, Mars and the Moon, made in the browser with Eise.app.' },
+			// A page past the end holds nothing worth indexing, and ?page= is
+			// guessable, so say so rather than letting an empty result into the
+			// index. Pages that do have cards keep the sitewide index, follow.
+			...(page.value > 1 && items.value.length === 0
+				? [{ name: 'robots', content: 'noindex, follow' }] : []),
+		],
+		// Self-referential, not pointing page two back at page one: Google's
+		// guidance is that a paginated page is its own page, and collapsing them
+		// would hide 64 images from the index. Deliberately not noindex either,
+		// for the same reason.
+		link: [
+			{ rel: 'canonical', href: url },
+			...(page.value > 1 ? [{ rel: 'prev', href: page.value === 2 ? base : `${base}?page=${page.value - 1}` }] : []),
+			...(hasMore.value ? [{ rel: 'next', href: `${base}?page=${page.value + 1}` }] : []),
+		],
+		script: [
+			{ type: 'application/ld+json', innerHTML: JSON.stringify(galleryLd) },
+		],
+	};
 });
 </script>
 
@@ -428,6 +467,8 @@ useHead({
 	min-width: 0;
 	text-align: left;
 	transition: transform 0.15s;
+	text-decoration: none;
+	color: inherit;
 }
 .gallery-card:hover {
 	background: none;
@@ -462,6 +503,7 @@ useHead({
 	min-width: 0;
 }
 .card-title {
+	margin: 0;
 	flex: 0 1 auto;
 	min-width: 0;
 	font-size: 14px;
@@ -494,6 +536,40 @@ useHead({
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.pager {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin-top: 36px;
+	padding-top: 22px;
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pager-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 16px;
+	border-radius: 6px;
+	border: 1px solid var(--eise-panel-border);
+	color: var(--eise-on-dark);
+	font-size: 13.5px;
+	text-decoration: none;
+}
+.pager-link:hover {
+	background: rgba(255, 255, 255, 0.06);
+	border-color: rgba(217, 169, 74, 0.35);
+	color: var(--eise-gilt-lt);
+}
+.pager-position {
+	font-family: var(--eise-mono);
+	font-size: 12px;
+	letter-spacing: 0.04em;
+	color: var(--eise-label);
+}
+/* Holds the row's three-up balance when only one direction exists. */
+.pager-spacer { display: block; width: 1px; }
+
 .gallery-cta {
 	margin-top: 64px;
 	padding: 32px 1rem 0;
@@ -521,129 +597,4 @@ useHead({
 .gallery-cta-actions .btn-primary {
 	font-size: 15px;
 }
-.lightbox {
-	position: fixed;
-	inset: 0;
-	background: rgba(0, 0, 0, 0.85);
-	display: flex;
-	justify-content: center;
-	align-items: center;
-	z-index: 1000;
-	padding: 1rem;
-}
-.lightbox-panel {
-	background: #fefefe;
-	color: #333;
-	border-radius: 10px;
-	max-width: 92vw;
-	max-height: 92vh;
-	overflow: auto;
-	display: flex;
-	flex-direction: column;
-}
-.lightbox-panel img {
-	max-width: 100%;
-	max-height: 70vh;
-	object-fit: contain;
-	background: #000;
-	display: block;
-	border-radius: 10px 10px 0 0;
-}
-.lightbox-meta {
-	padding: 20px 25px;
-}
-.lightbox-meta h3 {
-	margin: 0 0 8px 0;
-	font-size: 18px;
-	font-weight: normal;
-}
-.lightbox-title {
-	font-weight: bold;
-	color: #222;
-	margin-right: 6px;
-}
-.lightbox-by {
-	color: #888;
-	font-size: 15px;
-}
-.lightbox-captured {
-	color: #666;
-	margin: 0 0 8px 0;
-	font-size: 14px;
-}
-.lightbox-desc {
-	white-space: pre-wrap;
-	color: #444;
-	margin: 0 0 12px 0;
-	font-size: 14px;
-}
-.lightbox-pipeline {
-	margin: 0 0 12px 0;
-}
-/* The global pill carries a left margin for inline use after a label; here it
-   starts the line. */
-.lightbox-pipeline .opt-badge {
-	margin-left: 0;
-}
-.lightbox-settings {
-	margin: 0 0 14px 0;
-}
-.lightbox-settings details {
-	border-top: 1px solid #eee;
-	padding: 8px 0 0 0;
-}
-.lightbox-settings summary {
-	cursor: pointer;
-	color: #666;
-	font-size: 13px;
-	font-weight: bold;
-	padding: 2px 0;
-}
-.lightbox-settings dl {
-	margin: 8px 0 4px 0;
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-	gap: 2px 20px;
-}
-.setting-row {
-	display: flex;
-	justify-content: space-between;
-	gap: 10px;
-	font-size: 13px;
-	padding: 3px 0;
-	border-bottom: 1px solid #f4f4f4;
-}
-.setting-row dt {
-	color: #888;
-}
-.setting-row dd {
-	margin: 0;
-	color: #444;
-	font-family: var(--eise-mono);
-}
-
-.lightbox-footer {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	gap: 10px;
-	margin-top: 15px;
-	padding-top: 15px;
-	border-top: 1px solid #eee;
-}
-.download-link {
-	color: #1a5a99;
-	font-size: 14px;
-	text-decoration: none;
-}
-.download-link:hover { text-decoration: underline; }
-.close-btn {
-	padding: 8px 20px;
-	background-color: #eee;
-	border: none;
-	border-radius: 5px;
-	cursor: pointer;
-	font-size: 14px;
-}
-.close-btn:hover { background-color: #ddd; }
 </style>

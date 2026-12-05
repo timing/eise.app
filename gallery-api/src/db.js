@@ -48,6 +48,12 @@ const MIGRATIONS = [
   // renders them.
   `ALTER TABLE submissions ADD COLUMN stack_settings_json TEXT`,
   `ALTER TABLE submissions ADD COLUMN post_settings_json TEXT`,
+  // The image's own URL: `<title>-by-<author>-<6 hex of id>`, built by
+  // src/slug.js. Stored rather than derived so it is stable once published and
+  // can be corrected by hand, and UNIQUE so two rows can never claim one page.
+  // Rows predating it are filled in by scripts/backfill-slugs.mjs.
+  `ALTER TABLE submissions ADD COLUMN slug TEXT`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_slug ON submissions(slug)`,
 ];
 
 export function createDb(env) {
@@ -56,9 +62,44 @@ export function createDb(env) {
   return createClient({ url, authToken });
 }
 
+// Bumped automatically by appending to MIGRATIONS, which is why that list is
+// append-only: deleting an entry would renumber the schema backwards and make
+// a current database look stale. Editing an existing entry does not bump it, so
+// a changed migration still needs a new entry appended.
+const SCHEMA_VERSION = MIGRATIONS.length;
+
+/**
+ * Apply the schema, skipping the work when the database is already current.
+ *
+ * This runs once per edge isolate, before that isolate answers its first
+ * request, so its cost is paid by a real visitor every time Bunny spins up a
+ * fresh one. Replaying all 22 statements took 1266ms against the production
+ * database - each is its own HTTP round trip - which was the whole of the
+ * ~1.3s cold response the gallery was showing. The version probe below is one
+ * round trip, so a warm schema now costs about 70ms instead.
+ *
+ * The probe is an optimisation and never an authority: if the table is
+ * missing, unreadable, or behind, the full idempotent run happens exactly as
+ * before. The worst case of a failed write below is that the next cold start
+ * does the long run again.
+ */
 export async function initSchema(db) {
+  try {
+    const res = await db.execute(`SELECT version FROM schema_version WHERE id = 1`);
+    if (Number(res.rows[0]?.version) >= SCHEMA_VERSION) return;
+  } catch { /* no schema_version table yet: fall through and build it */ }
+
   for (const stmt of SCHEMA) await db.execute(stmt);
   for (const stmt of MIGRATIONS) {
     try { await db.execute(stmt); } catch { /* column likely exists */ }
   }
+
+  try {
+    await db.execute(`CREATE TABLE IF NOT EXISTS schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)`);
+    await db.execute({
+      sql: `INSERT INTO schema_version (id, version) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET version = excluded.version`,
+      args: [SCHEMA_VERSION],
+    });
+  } catch { /* the schema is applied either way; only the shortcut is lost */ }
 }

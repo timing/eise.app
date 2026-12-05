@@ -1,6 +1,7 @@
 // End-to-end check of the provenance columns against a throwaway local SQLite
 // database: migrations apply, a submission carries pipeline + settings through
-// POST, and the public JSON serves them back parsed.
+// POST, the public JSON serves them back parsed, and the admin can overrule
+// the recorded pipeline by hand.
 //
 // Run: cd gallery-api && node scripts/provenance-roundtrip-test.mjs
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -69,6 +70,20 @@ async function approve(id) {
 	return res.status;
 }
 
+async function setPipeline(id, pipeline, body) {
+	const res = await app.fetch(new Request(`http://x/admin/submissions/${id}/pipeline`, {
+		method: 'POST',
+		headers: { Authorization: auth, 'Content-Type': 'application/json' },
+		body: body === undefined ? JSON.stringify({ pipeline }) : body,
+	}));
+	return { status: res.status, body: await res.json() };
+}
+
+async function publicRow(id) {
+	const listed = await (await app.fetch(new Request('http://x/submissions'))).json();
+	return listed.items.find(i => i.id === id);
+}
+
 try {
 	console.log('full provenance');
 	const stackJson = JSON.stringify({ frames_stacked: 120, ap_patch_size: 20, quality_percent: 30 });
@@ -110,6 +125,34 @@ try {
 	const big_row = last.items.find(i => i.id === d.body.id);
 	check('oversized settings dropped', big_row?.stack_settings === null);
 	check('pipeline still recorded', big_row?.pipeline === 'stacked');
+
+	console.log('\nadmin pipeline override');
+	// The case this exists for: a row the client reported as 'imported' that
+	// the admin knows was stacked here and exported before being published.
+	const edit = await setPipeline(a.body.id, 'postprocessed');
+	check('edit accepted', edit.status === 200, JSON.stringify(edit.body));
+	const edited = await publicRow(a.body.id);
+	check('pipeline changed', edited?.pipeline === 'postprocessed');
+	check('marked as set by the admin', edited?.provenance_source === 'admin');
+	check('settings left alone', edited?.stack_settings?.frames_stacked === 120);
+
+	const unauthorised = await app.fetch(new Request(`http://x/admin/submissions/${a.body.id}/pipeline`, {
+		method: 'POST', headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ pipeline: 'stacked' }),
+	}));
+	check('rejects an unauthenticated edit', unauthorised.status === 401);
+
+	// Unlike the publish path, a value we do not know is an error rather than
+	// silently stored as 'unknown'.
+	check('rejects an unknown value', (await setPipeline(a.body.id, 'definitely-not')).status === 400);
+	check('rejects a missing value', (await setPipeline(a.body.id, undefined, '{}')).status === 400);
+	check('rejects a non-JSON body', (await setPipeline(a.body.id, undefined, 'not json')).status === 400);
+	check('404s on an unknown submission', (await setPipeline('nosuchid', 'stacked')).status === 404);
+	check('a rejected edit changed nothing', (await publicRow(a.body.id))?.pipeline === 'postprocessed');
+
+	// 'unknown' is a real choice here: the admin saying this is not Eise work.
+	check('can be set to unknown', (await setPipeline(a.body.id, 'unknown')).status === 200);
+	check('unknown stored', (await publicRow(a.body.id))?.pipeline === 'unknown');
 
 	console.log('\nfeatured endpoint carries provenance');
 	const featured = await (await app.fetch(new Request('http://x/featured'))).json();

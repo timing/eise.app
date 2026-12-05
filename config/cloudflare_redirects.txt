@@ -1,0 +1,20 @@
+# Copied to dist/_redirects by `postgenerate`.
+#
+# Gallery image pages are prerendered at build time from the sitemap, so an
+# image approved since the last deploy has no static HTML of its own. Without
+# this, sharing a link to one you just approved gives a 404 until the next
+# build. The rewrite serves the app shell with a 200, and pages/gallery/
+# [slug].vue then fetches that image from the API and renders it.
+#
+# A genuinely unknown slug also lands here, gets a 404 from the API, and
+# renders the page's not-found state, which carries noindex.
+#
+# Static rewrite, not a Pages Function: a Function returning its own response
+# would not get config/cloudflare_headers.txt applied, which would strip COEP
+# and break SharedArrayBuffer sitewide. Rewrites keep the headers file in play.
+# Still worth confirming on a preview deployment before trusting it.
+#
+# Last rule wins in Cloudflare Pages only when nothing earlier matches, and a
+# real file always beats a rewrite, so every prerendered /gallery/<slug>/
+# index.html is served directly and never reaches this line.
+/gallery/*  /200.html  200

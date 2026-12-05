@@ -50,11 +50,19 @@
 					<td class="col-status">
 						<span :class="'badge badge-' + item.status">{{ item.status }}</span>
 						<span v-if="item.featured" class="badge badge-featured" title="Shown on the homepage">★ Featured</span>
-						<span
+						<select
 							class="badge badge-pipeline"
 							:class="{ foreign: pipelineBadge(item).foreign }"
 							:title="pipelineTitle(item)"
-						>{{ pipelineBadge(item).label }}</span>
+							:value="selectValue(item)"
+							:disabled="savingPipeline === item.id"
+							@change="setPipeline(item, $event.target.value)"
+						>
+							<option v-if="!item.pipeline" value="" disabled>unrecorded</option>
+							<option v-for="opt in PIPELINE_OPTIONS" :key="opt.value" :value="opt.value">
+								{{ opt.label }}
+							</option>
+						</select>
 					</td>
 					<td class="col-actions">
 						<button v-if="item.status !== 'approved'" class="action approve" @click="act(item.id, 'approve')">Approve</button>
@@ -79,13 +87,32 @@ const filters = ['pending', 'approved', 'rejected', 'all'];
 // How the image was made, short enough for the narrow status column.
 // `foreign` marks the ones that are not Eise work, which is the whole reason
 // this is here: they are the candidates for rejection.
+//
+// Five stored values, four labels. 'imported' means the post-processor opened
+// the file and applied nothing, so from this side it makes the same claim as
+// 'unknown': nothing here touched the pixels. The 14 rows the backfill gave it
+// read as 'not Eise' rather than as a distinction nobody acts on.
 const PIPELINE_BADGE = {
 	[PIPELINE.STACKED_POST]: { label: 'stacked + processed', foreign: false },
 	[PIPELINE.STACKED]: { label: 'stacked', foreign: false },
 	[PIPELINE.POST]: { label: 'processed', foreign: false },
-	[PIPELINE.IMPORTED]: { label: 'opened only', foreign: true },
+	[PIPELINE.IMPORTED]: { label: 'not Eise', foreign: true },
 	[PIPELINE.UNKNOWN]: { label: 'not Eise', foreign: true },
 };
+
+// What can be picked: the same four the publish form offers, so a correction
+// never uses vocabulary the person themselves could not have chosen. Ordered
+// as a scale from "all of it was done here" down to "none of it was".
+const SETTABLE = [PIPELINE.STACKED_POST, PIPELINE.STACKED, PIPELINE.POST, PIPELINE.UNKNOWN];
+const PIPELINE_OPTIONS = SETTABLE.map(value => ({ value, label: PIPELINE_BADGE[value].label }));
+
+// 'imported' has no option of its own, so it rests on the one that says the
+// same thing. Changing it away writes 'unknown', and the tooltip still reports
+// the raw stored value.
+function selectValue(item) {
+	if (!item.pipeline) return '';
+	return item.pipeline === PIPELINE.IMPORTED ? PIPELINE.UNKNOWN : item.pipeline;
+}
 
 function pipelineBadge(item) {
 	// No row at all means it predates the column and the backfill never reached
@@ -105,15 +132,50 @@ function settingsGroups(item) {
 	return groups;
 }
 
+const PROVENANCE_NOTE = {
+	client: 'Reported by the browser that published it',
+	admin: 'Set by hand here, overriding whatever was recorded',
+	analytics_backfill: 'Reconstructed from site activity, so treat it as a guess',
+};
+
 function pipelineTitle(item) {
-	if (!item.pipeline) return 'No provenance recorded for this submission';
-	const how = item.provenance_source === 'client'
-		? 'Reported by the browser that published it'
-		: 'Reconstructed from site activity, so treat it as a guess';
-	return `${item.pipeline} — ${how}`;
+	if (!item.pipeline) return 'Nothing recorded for this submission. Pick how it was made.';
+	const how = PROVENANCE_NOTE[item.provenance_source] || PROVENANCE_NOTE.analytics_backfill;
+	return `${item.pipeline}: ${how}`;
+}
+
+// Correcting the record by hand. The client's report only exists for images
+// published from the post-processor, the backfill is openly a guess, and
+// neither sees the case this is for: someone who stacked here, exported, and
+// came back through the gallery picker. Saved as provenance_source='admin',
+// which outranks both and which the analytics backfill will not overwrite.
+async function setPipeline(item, pipeline) {
+	if (!pipeline || pipeline === item.pipeline) return;
+	const previous = { pipeline: item.pipeline, provenance_source: item.provenance_source };
+	// Applied before the request so the row reads as changed immediately, and
+	// so a failure below can put the select visibly back where it was.
+	item.pipeline = pipeline;
+	item.provenance_source = 'admin';
+	savingPipeline.value = item.id;
+	try {
+		const res = await fetch(`${apiBase}/admin/submissions/${item.id}/pipeline`, {
+			method: 'POST',
+			headers: { Authorization: authHeader.value, 'Content-Type': 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ pipeline }),
+		});
+		if (res.status === 401) return logout();
+		if (!res.ok) throw new Error(`Failed: ${res.status}`);
+	} catch (e) {
+		Object.assign(item, previous);
+		alert(e.message);
+	} finally {
+		savingPipeline.value = '';
+	}
 }
 
 const filter = ref('pending');
+const savingPipeline = ref('');
 const items = ref([]);
 const loading = ref(false);
 const listError = ref('');
@@ -231,14 +293,18 @@ function formatDate(ts) {
 .badge-approved { background: #d6f0d6; color: #2a5a2a; }
 .badge-rejected { background: #f0d6d6; color: #7a2a2a; }
 .badge-featured { background: #f6e3b8; color: #6b4b06; margin-top: 4px; }
-/* How the image was made. Neutral by default; the rejected palette for the
-   ones that are not Eise work, so they stand out in a long pending list. */
+/* How the image was made, and the control for correcting it. Neutral by
+   default; the rejected palette for the ones that are not Eise work, so they
+   stand out in a long pending list. */
 .badge-pipeline {
-	display: block; margin-top: 4px;
-	background: #e8e8e8; color: #333;
+	display: block; width: 100%; margin-top: 4px;
+	padding: 3px 4px 3px 8px;
+	background: #e8e8e8; color: #333; border: 1px solid #ddd;
 	font-weight: normal; text-transform: none; font-size: 11px;
+	font-family: inherit; cursor: pointer;
 }
-.badge-pipeline.foreign { background: #f0d6d6; color: #7a2a2a; }
+.badge-pipeline.foreign { background: #f0d6d6; color: #7a2a2a; border-color: #e0b6b6; }
+.badge-pipeline:disabled { cursor: progress; opacity: 0.6; }
 .action {
 	display: block; width: 100%; margin-bottom: 4px;
 	padding: 6px 10px; border: none; border-radius: 4px;
