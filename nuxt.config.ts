@@ -53,10 +53,14 @@ const sentryUploadEnabled = !!process.env.SENTRY_AUTH_TOKEN;
 const buildTimestamp = Date.now();
 
 // Gallery image pages are prerendered from the sitemap that `pregenerate` has
-// already written, rather than from a second call to the gallery API. The
-// sitemap is then the single source of truth for both, so the two can never
-// disagree: an API outage during the build leaves the images out of both, which
-// is recoverable, instead of listing 124 URLs that were never rendered.
+// already written, rather than from a second call to the gallery API.
+//
+// This route list is a floor, not the whole set: Nitro also crawls links, so
+// pages reachable from /gallery/ get prerendered whether or not they are listed
+// here. On 2026-12-05 that is exactly what happened, and the deploy shipped 125
+// image pages against a sitemap naming none of them, because the API call in
+// pregenerate had timed out. scripts/reconcile-sitemap.mjs now settles the two
+// against what is actually in dist, as the last word before the files ship.
 //
 // Missing or empty file is not an error. `nuxt dev` prerenders nothing, and a
 // bare `nuxt generate` without the npm pregenerate step still builds the site,
@@ -96,12 +100,14 @@ export default defineNuxtConfig({
 				{ name: 'robots', content: robotsContent },
 				{ property: 'og:type', content: 'website' },
 				{ property: 'og:site_name', content: 'Eise.app' },
-				{ property: 'og:image', content: 'https://eise.app/screenshot-1.png' },
-				{ property: 'og:image:width', content: '1928' },
-				{ property: 'og:image:height', content: '1500' },
+				// JPEG rather than the WebP the carousel uses: every link scraper
+				// handles JPEG, and at this size it costs ~250KB.
+				{ property: 'og:image', content: 'https://eise.app/screenshot-og.jpg' },
+				{ property: 'og:image:width', content: '1600' },
+				{ property: 'og:image:height', content: '1192' },
 				{ property: 'og:image:alt', content: 'Eise.app - Browser-based planetary image stacker for astrophotography' },
 				{ name: 'twitter:card', content: 'summary_large_image' },
-				{ name: 'twitter:image', content: 'https://eise.app/screenshot-1.png' },
+				{ name: 'twitter:image', content: 'https://eise.app/screenshot-og.jpg' },
 			],
 			script: [
 				{
