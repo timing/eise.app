@@ -244,9 +244,18 @@ function mergeHeaders(existing, rules) {
 }
 
 const sitemap = await fs.readFile(path.join(distDir, 'sitemap.xml'), 'utf8');
+// Gallery image pages are excluded. Their content is the image, so a Markdown
+// twin would be a title and a settings table, and there are ~130 of them: at
+// two _headers rules each that is 260 rules against the 100 Cloudflare Pages
+// allows, which would push the `/` COEP rule out of the file and break
+// SharedArrayBuffer sitewide. The gallery index itself is prose and keeps its
+// twin. (They entered the sitemap in 321fae4, when each image got its own page.)
+const IMAGE_PAGE = /^\/gallery\/[^/]+\/$/;
+
 const routes = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)]
 	.map((m) => m[1].replace(BASE_URL, ''))
-	.filter((route) => route.startsWith('/'));
+	.filter((route) => route.startsWith('/'))
+	.filter((route) => !IMAGE_PAGE.test(route));
 
 if (!routes.length) {
 	console.error('No routes in sitemap.xml, refusing to continue.');
@@ -277,7 +286,22 @@ for (const { route, mdRoute } of results) {
 
 const headersPath = path.join(distDir, '_headers');
 const headers = await fs.readFile(headersPath, 'utf8');
-await fs.writeFile(headersPath, mergeHeaders(headers, rules));
+const merged = mergeHeaders(headers, rules);
+
+// Cloudflare Pages ignores _headers rules past the hundredth, silently. The
+// first rule in the file is `/` with COEP on it, so an overflow would not drop
+// that one, but it would drop whichever rules happen to land last, and guessing
+// which is no way to ship headers the app depends on. Failing the build leaves
+// the previous deploy serving, which is the safe side of this trade.
+const MAX_HEADER_RULES = 100;
+const ruleCount = merged.split('\n').filter((line) => line.startsWith('/') || line.startsWith('http')).length;
+if (ruleCount > MAX_HEADER_RULES) {
+	console.error(`\n_headers would carry ${ruleCount} rules, over the ${MAX_HEADER_RULES} Cloudflare Pages applies.`);
+	console.error('Refusing to write it. Drop some Markdown routes or consolidate the static rules.');
+	process.exit(1);
+}
+
+await fs.writeFile(headersPath, merged);
 
 const htmlTotal = results.reduce((sum, r) => sum + r.htmlBytes, 0);
 const mdTotal = results.reduce((sum, r) => sum + r.bytes, 0);

@@ -1,20 +1,26 @@
 # Copied to dist/_redirects by `postgenerate`.
 #
-# Gallery image pages are prerendered at build time from the sitemap, so an
-# image approved since the last deploy has no static HTML of its own. Without
-# this, sharing a link to one you just approved gives a 404 until the next
-# build. The rewrite serves the app shell with a 200, and pages/gallery/
-# [slug].vue then fetches that image from the API and renders it.
+# No /gallery/* rule. There used to be one:
 #
-# A genuinely unknown slug also lands here, gets a 404 from the API, and
-# renders the page's not-found state, which carries noindex.
+#   /gallery/*  /200.html  200
 #
-# Static rewrite, not a Pages Function: a Function returning its own response
-# would not get config/cloudflare_headers.txt applied, which would strip COEP
-# and break SharedArrayBuffer sitewide. Rewrites keep the headers file in play.
-# Still worth confirming on a preview deployment before trusting it.
+# meant as a fallback so an image approved since the last build still resolved,
+# with the assumption that a real file beats a rewrite. Cloudflare Pages does
+# not work that way: it matches _redirects before it looks for an asset, so the
+# rule shadowed every prerendered page under /gallery/ — including /gallery/
+# itself. Worse, Pages normalises `.html` targets, so the "200" rewrite came
+# back as `308 -> /200`. Live, that meant 125 prerendered image pages and the
+# gallery index all answering crawlers with a redirect to the app shell.
 #
-# Last rule wins in Cloudflare Pages only when nothing earlier matches, and a
-# real file always beats a rewrite, so every prerendered /gallery/<slug>/
-# index.html is served directly and never reaches this line.
-/gallery/*  /200.html  200
+# Without the rule, Pages serves the prerendered HTML for every slug in the
+# sitemap, and anything else falls through to 404.html, which `nuxt generate`
+# emits as the same app shell 200.html contains (identical hash). So a slug
+# approved since the last build still renders: pages/gallery/[slug].vue fetches
+# it from the API client-side, exactly as before. The only difference is the
+# status code on that one case, 404 instead of 200, which is correct anyway
+# until a build gives the page static HTML and a sitemap entry.
+#
+# If freshly approved images need a 200 before the next deploy, the fix is a
+# build hook on publish, not a rewrite. A Pages Function is not an option here:
+# one that returns its own response does not get config/cloudflare_headers.txt
+# applied, which would strip COEP and break SharedArrayBuffer sitewide.

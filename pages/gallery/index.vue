@@ -356,6 +356,10 @@ useHead(() => {
 			// A page past the end holds nothing worth indexing, and ?page= is
 			// guessable, so say so rather than letting an empty result into the
 			// index. Pages that do have cards keep the sitewide index, follow.
+			//
+			// sitemap: include — scripts/generate-sitemap.mjs matches "noindex"
+			// anywhere in a page's source, so without this marker the conditional
+			// below would take /gallery/ out of the sitemap entirely.
 			...(page.value > 1 && items.value.length === 0
 				? [{ name: 'robots', content: 'noindex, follow' }] : []),
 		],
