@@ -1,6 +1,6 @@
 <template>
 	<div class="page-layout page-layout-wide">
-		<div class="content content-card">
+		<div class="content content-panel">
 			<h2>How to stack MP4's captured by your Seestar</h2>
 			<p class="page-subtitle"></p>
 
@@ -104,68 +104,7 @@ useBreadcrumbSchema([
 </script>
 
 <style scoped>
-.verdict {
-	background: #eef7ff;
-	border-left: 3px solid #1a5a99;
-	padding: 12px 18px;
-	border-radius: 4px;
-	margin: 1.5rem 0;
-}
-.verdict p {
-	margin: 0;
-}
-.table-wrapper {
-	overflow-x: auto;
-	margin: 1.5rem 0;
-}
-.comparison-table {
-	width: 100%;
-	border-collapse: collapse;
-	font-size: 14px;
-}
-.comparison-table th,
-.comparison-table td {
-	padding: 10px 12px;
-	text-align: left;
-	border-bottom: 1px solid #e5e5e5;
-}
-.comparison-table th {
-	background: #f4f4f4;
-	color: #222;
-	font-weight: 600;
-	position: sticky;
-	top: 0;
-}
-.comparison-table th:first-child {
-	min-width: 160px;
-}
-.comparison-table td {
-	color: #444;
-}
-.comparison-table td.feature-name {
-	color: #222;
-	font-weight: 600;
-}
-.comparison-table td.highlight {
-	color: #2a7a1a;
-	font-weight: 600;
-}
-.comparison-table tbody tr:hover {
-	background: rgba(0, 0, 0, 0.025);
-}
-.cta-link {
-	display: inline-block;
-	background: #8CCF7E;
-	color: #111;
-	padding: 10px 24px;
-	border-radius: 6px;
-	text-decoration: none;
-	font-weight: 600;
-	margin-top: 0.5rem;
-}
-.cta-link:hover {
-	background: #7abf6e;
-}
+/* Verdict, table and CTA styling come from .content-panel in app.vue. */
 .hero-comparison {
 	justify-content: center;
 	gap: 24px;
@@ -177,7 +116,7 @@ useBreadcrumbSchema([
 }
 .hero-comparison :deep(.arrow) {
 	font-size: 32px;
-	color: #555;
+	color: var(--eise-muted-2);
 }
 .troubleshooting-image {
 	max-width: 100%;
@@ -185,7 +124,7 @@ useBreadcrumbSchema([
 	display: block;
 	margin: 0.5rem 0;
 	border-radius: 4px;
-	border: 1px solid #e5e5e5;
+	border: 1px solid rgba(255, 255, 255, 0.12);
 }
 .image-comparison {
 	display: grid;
@@ -207,7 +146,7 @@ useBreadcrumbSchema([
 }
 .image-comparison figcaption {
 	font-size: 14px;
-	color: #444;
+	color: var(--eise-muted-2);
 	line-height: 1.4;
 }
 @media (max-width: 700px) {

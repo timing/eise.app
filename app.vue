@@ -1240,6 +1240,354 @@ button:hover, a.button:hover {
 	.page-layout .content.content-card h3 { font-size: 19px; margin-top: 32px; }
 	.page-layout .content.content-card h4 { font-size: 16px; }
 }
+
+/* ============================================================
+   Content panel: the dark paper for text-heavy pages (about/*,
+   the comparison pages, seestar, mac). It is the content-page
+   counterpart of .panel, and replaces the white .content-card on
+   those pages. .content-card itself stays for /admin, which is a
+   dashboard full of light-themed controls, until that gets its
+   own pass.
+   ============================================================ */
+.page-layout:has(> .content.content-panel) {
+	display: block;
+	padding: 0 12px;
+	max-width: none;
+	margin: 0;
+}
+.page-layout .content.content-panel {
+	background: var(--eise-panel);
+	color: var(--eise-body);
+	border: 1px solid var(--eise-panel-border);
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 900px;
+	padding: 48px 56px 44px;
+	margin: 24px auto 48px;
+	border-radius: 14px;
+	box-shadow: 0 12px 40px rgba(3, 16, 22, 0.34);
+	line-height: 1.65;
+	font-size: 16px;
+	flex: initial;
+}
+/* Wide variant for pages whose content is a table, not prose. */
+.page-layout .content.content-panel.content-panel-wide {
+	max-width: 1120px;
+}
+.page-layout .content.content-panel h2 {
+	font-size: 30px;
+	color: var(--eise-bright);
+	margin: 0 0 10px;
+	line-height: 1.2;
+	letter-spacing: -0.02em;
+	font-weight: 600;
+}
+.page-layout .content.content-panel > h2 + .page-subtitle {
+	margin: 0 0 24px;
+	font-size: 15px;
+	line-height: 1.5;
+	color: var(--eise-muted-2);
+	font-weight: 400;
+}
+.page-layout .content.content-panel h3 {
+	font-size: 22px;
+	color: var(--eise-bright);
+	margin: 0 0 14px;
+	line-height: 1.3;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.page-layout .content.content-panel h4 {
+	font-size: 16px;
+	color: var(--eise-bright);
+	margin: 24px 0 8px;
+	font-weight: 600;
+}
+.page-layout .content.content-panel p {
+	color: var(--eise-body);
+	margin: 0 0 16px;
+	max-width: 68ch;
+	text-wrap: pretty;
+}
+.page-layout .content.content-panel ul,
+.page-layout .content.content-panel ol {
+	color: var(--eise-body);
+	margin: 0 0 16px;
+	padding-left: 22px;
+	max-width: 68ch;
+}
+.page-layout .content.content-panel li { margin-bottom: 8px; }
+.page-layout .content.content-panel a:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.button):not(.download-btn):not(.submit-btn):not(.cta-secondary):not(.bmc-btn):not(.pill-link),
+.page-layout .content.content-panel a:visited:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.button):not(.download-btn):not(.submit-btn):not(.cta-secondary):not(.bmc-btn):not(.pill-link) {
+	color: var(--eise-link);
+	text-decoration: none;
+	border-bottom: 1px solid rgba(143, 207, 224, 0.32);
+}
+.page-layout .content.content-panel a:hover:not(.btn-primary):not(.btn-secondary):not(.btn-danger):not(.button):not(.download-btn):not(.submit-btn):not(.cta-secondary):not(.bmc-btn):not(.pill-link) {
+	color: #b7e4f2;
+	border-bottom-color: rgba(183, 228, 242, 0.6);
+}
+.page-layout .content.content-panel code {
+	background: rgba(0, 0, 0, 0.3);
+	color: var(--eise-gilt-lt);
+	padding: 2px 6px;
+	border-radius: 4px;
+	font-family: var(--eise-mono);
+	font-size: 0.88em;
+}
+.page-layout .content.content-panel strong { color: var(--eise-bright); }
+
+/* --- Content-page primitives, shared by every page on the panel --- */
+
+/* Lead paragraph: the one line that has to land. */
+.content-panel .lead {
+	font-size: 18px;
+	line-height: 1.6;
+	color: var(--eise-bright);
+	margin: 22px 0 0;
+}
+/* Mono eyebrow above a section heading. */
+.content-panel .eyebrow {
+	font-family: var(--eise-mono);
+	font-size: 11px;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--eise-label);
+	margin: 0 0 10px;
+}
+/* One rule for every section break, so a long page keeps one rhythm. */
+.content-panel .page-section {
+	margin-top: 44px;
+	padding-top: 26px;
+	border-top: 1px solid var(--eise-panel-line);
+}
+.content-panel .page-section:first-of-type { margin-top: 32px; }
+/* Inset card: the tinted box used for everything that is not prose. */
+.content-panel .inset-card {
+	background: rgba(255, 255, 255, 0.045);
+	border: 1px solid rgba(255, 255, 255, 0.1);
+	border-radius: 10px;
+	padding: 20px;
+	box-sizing: border-box;
+}
+.content-panel .inset-card.gilt {
+	background: rgba(217, 169, 74, 0.08);
+	border-color: rgba(217, 169, 74, 0.3);
+}
+/* A card's first child must not carry the shared heading/paragraph top margin,
+   or every card opens with an empty band. Needs the full path to out-specify
+   `.page-layout .content.content-panel h4`. */
+.page-layout .content.content-panel .inset-card > :first-child { margin-top: 0; }
+.page-layout .content.content-panel .inset-card > :last-child { margin-bottom: 0; }
+/* Auto-fitting grid of cards. Set --card-min to change the break point. */
+.content-panel .card-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(var(--card-min, 280px), 1fr));
+	gap: 14px;
+	margin: 18px 0;
+}
+/* Callout: a bordered note. Gilt by default, teal for a positive state. */
+.content-panel .callout {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	padding: 12px 14px;
+	border-radius: 8px;
+	background: rgba(217, 169, 74, 0.1);
+	border: 1px solid rgba(217, 169, 74, 0.32);
+	margin: 14px 0;
+	max-width: 68ch;
+}
+.content-panel .callout::before {
+	content: '';
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--eise-gilt);
+	margin-top: 7px;
+	flex: 0 0 auto;
+}
+.content-panel .callout.ok {
+	background: rgba(138, 207, 170, 0.1);
+	border-color: rgba(138, 207, 170, 0.3);
+}
+.content-panel .callout.ok::before { background: #8acfaa; }
+.content-panel .callout strong { display: block; font-weight: 600; }
+.content-panel .callout p { margin: 2px 0 0; font-size: 13px; color: var(--eise-muted-2); }
+/* Data table: dark, scrollable, with a mono header row. */
+.content-panel .table-wrapper {
+	border: 1px solid rgba(255, 255, 255, 0.1);
+	border-radius: 10px;
+	overflow-x: auto;
+	margin: 18px 0;
+}
+.content-panel .table-wrapper table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 14px;
+}
+.content-panel .table-wrapper th {
+	text-align: left;
+	font-family: var(--eise-mono);
+	font-size: 11px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--eise-muted-2);
+	font-weight: 500;
+	padding: 12px 14px;
+	background: #143846;
+	border-bottom: 1px solid var(--eise-panel-border);
+	white-space: nowrap;
+}
+.content-panel .table-wrapper td {
+	padding: 11px 14px;
+	border-bottom: 1px solid var(--eise-panel-line);
+	color: var(--eise-muted-2);
+	vertical-align: top;
+}
+.content-panel .table-wrapper tbody tr:last-child td { border-bottom: none; }
+.content-panel .table-wrapper tbody tr:hover td { background: rgba(255, 255, 255, 0.025); }
+/* Pill link: a row of related pages. */
+.content-panel .pill-link {
+	display: inline-block;
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 999px;
+	padding: 7px 14px;
+	font-size: 13px;
+	color: var(--eise-bright);
+	text-decoration: none;
+}
+.content-panel .pill-link:hover { background: rgba(255, 255, 255, 0.07); }
+/* --- Comparison pages. These five pages each carried an identical copy of
+   this block in page-scoped CSS; it lives here now so they stay in step. --- */
+.content-panel .comparison-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 14px;
+}
+.content-panel .comparison-table th,
+.content-panel .comparison-table td {
+	padding: 11px 14px;
+	text-align: left;
+	border-bottom: 1px solid var(--eise-panel-line);
+	vertical-align: top;
+}
+.content-panel .comparison-table th {
+	background: #143846;
+	color: var(--eise-muted-2);
+	font-family: var(--eise-mono);
+	font-size: 11px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	font-weight: 500;
+	border-bottom: 1px solid var(--eise-panel-border);
+	white-space: nowrap;
+}
+.content-panel .comparison-table th:first-child { min-width: 160px; }
+.content-panel .comparison-table td { color: var(--eise-muted-2); }
+.content-panel .comparison-table td.feature-name { color: var(--eise-bright); font-weight: 500; }
+/* A capability this tool actually has. Gilt reads as "yes" across the site. */
+.content-panel .comparison-table td.highlight { color: var(--eise-gilt-lt); font-weight: 500; }
+.content-panel .comparison-table tbody tr:hover td { background: rgba(255, 255, 255, 0.025); }
+.content-panel .comparison-table tbody tr:last-child td { border-bottom: none; }
+/* Our own column, tinted full height so the eye can follow it down the table
+   without re-reading the header row. */
+.content-panel .comparison-table .own {
+	background: rgba(217, 169, 74, 0.07);
+	border-left: 1px solid rgba(217, 169, 74, 0.22);
+	border-right: 1px solid rgba(217, 169, 74, 0.22);
+}
+.content-panel .comparison-table th.own {
+	background: rgba(217, 169, 74, 0.16);
+	color: var(--eise-gilt-lt);
+}
+/* The one-line answer at the top of a vs page. */
+.content-panel .verdict {
+	background: rgba(217, 169, 74, 0.08);
+	border: 1px solid rgba(217, 169, 74, 0.3);
+	border-radius: 10px;
+	padding: 16px 20px;
+	margin: 22px 0;
+	max-width: 68ch;
+}
+.content-panel .verdict p { margin: 0; }
+.content-panel .cta-link {
+	display: inline-block;
+	background: var(--eise-gilt);
+	color: var(--eise-ink) !important;
+	padding: 10px 22px;
+	border-radius: 7px;
+	text-decoration: none !important;
+	font-weight: 600;
+	margin-top: 0.5rem;
+	border: 1px solid var(--eise-gilt);
+}
+.content-panel .cta-link:hover { background: var(--eise-gilt-lt); }
+.content-panel .vs-quicklinks { padding-left: 22px; }
+
+/* Docs layout: a sticky table-of-contents rail beside the content panel, for
+   the long reference pages. Needs to out-specify the :has() rule above, which
+   makes a panel page display:block. */
+.page-layout.docs-layout:has(> .content.content-panel) {
+	display: grid;
+	grid-template-columns: 220px minmax(0, 1fr);
+	gap: 28px;
+	align-items: start;
+	max-width: 1180px;
+	margin: 0 auto;
+	padding: 0 12px;
+}
+.docs-layout .content.content-panel {
+	max-width: none;
+	margin: 24px 0 48px;
+}
+.docs-layout .toc-rail {
+	position: sticky;
+	top: 88px;
+	margin: 24px 0 48px;
+}
+.docs-layout .toc-rail nav {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.docs-layout .toc-rail nav a {
+	display: block;
+	padding: 6px 10px;
+	border-radius: 6px;
+	font-size: 13px;
+	color: var(--eise-muted-2);
+	text-decoration: none;
+	/* The global `a` rule underlines every link; a nav list is not prose. */
+	border: none;
+	border-left: 2px solid transparent;
+}
+.docs-layout .toc-rail nav a:hover {
+	color: var(--eise-bright);
+	background: rgba(255, 255, 255, 0.05);
+}
+.docs-layout .toc-rail nav a.active {
+	color: var(--eise-gilt-lt);
+	border-left-color: var(--eise-gilt);
+	background: rgba(217, 169, 74, 0.08);
+}
+@media (max-width: 900px) {
+	.page-layout.docs-layout:has(> .content.content-panel) {
+		display: block;
+	}
+	.docs-layout .toc-rail { display: none; }
+}
+@media (max-width: 700px) {
+	.page-layout .content.content-panel {
+		padding: 28px 20px;
+		margin: 12px auto 24px;
+		border-radius: 10px;
+		font-size: 15px;
+	}
+	.page-layout .content.content-panel h2 { font-size: 24px; }
+	.page-layout .content.content-panel h3 { font-size: 19px; }
+	.content-panel .page-section { margin-top: 32px; padding-top: 20px; }
+}
 canvas {
 	display: block;
 	width: auto;

@@ -1,6 +1,6 @@
 <template>
 	<div class="page-layout page-layout-wide">
-		<div class="content content-card architecture-page">
+		<div class="content content-panel architecture-page">
 			<h2>Technical Architecture</h2>
 			<p >This page documents the internal processing pipelines and algorithms used by Eise.app. Useful for contributors or anyone curious about how it works.</p>
 
@@ -392,18 +392,18 @@ useBreadcrumbSchema([
 <style scoped>
 .architecture-page h3 {
 	margin-top: 2rem;
-	border-bottom: 1px solid #ddd;
+	border-bottom: 1px solid var(--eise-panel-line);
 	padding-bottom: 0.5rem;
 }
 
 .architecture-page h4 {
 	margin-top: 1.5rem;
-	color: #222;
+	color: var(--eise-bright);
 }
 
 .diagram {
-	background: #1a1a2e;
-	border: 1px solid #333;
+	background: rgba(0, 0, 0, 0.3);
+	border: 1px solid rgba(255, 255, 255, 0.12);
 	border-radius: 8px;
 	padding: 1rem;
 	overflow-x: auto;
@@ -415,8 +415,8 @@ useBreadcrumbSchema([
 }
 
 .code {
-	background: #1a1a2e;
-	border: 1px solid #333;
+	background: rgba(0, 0, 0, 0.3);
+	border: 1px solid rgba(255, 255, 255, 0.12);
 	border-radius: 8px;
 	padding: 1rem;
 	overflow-x: auto;
@@ -435,41 +435,47 @@ table {
 }
 
 th, td {
-	border: 1px solid #e5e5e5;
+	border: 1px solid var(--eise-panel-line);
 	padding: 0.6rem 0.75rem;
 	text-align: left;
 	vertical-align: top;
 }
 
 th {
-	background: #f4f4f4;
-	color: #222;
-	font-weight: 600;
+	background: #143846;
+	color: var(--eise-muted-2);
+	font-family: var(--eise-mono);
+	font-size: 11px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	font-weight: 500;
 }
 
 td {
-	background: #fff;
-	color: #333;
+	background: transparent;
+	color: var(--eise-body);
 }
 
 td code {
-	background: #f4f4f4;
-	color: #222;
+	background: rgba(0, 0, 0, 0.3);
+	color: var(--eise-gilt-lt);
 	padding: 0.1rem 0.35rem;
 	border-radius: 3px;
 	font-size: 0.9em;
 }
 
 tr:hover td {
-	background: #fafafa;
+	background: rgba(255, 255, 255, 0.025);
 }
 
 .note {
-	background: #eef7ff;
-	border-left: 3px solid #1a5a99;
-	padding: 0.5rem 1rem;
+	background: rgba(217, 169, 74, 0.08);
+	border: 1px solid rgba(217, 169, 74, 0.3);
+	border-radius: 8px;
+	padding: 0.75rem 1rem;
 	margin: 1rem 0;
 	font-size: 0.9em;
-	color: #333;
+	color: var(--eise-body);
+	max-width: 68ch;
 }
 </style>

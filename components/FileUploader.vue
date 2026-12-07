@@ -71,7 +71,7 @@
 
 				<p v-if="selectedFiles.length === 0" class="try-sample-line">
 					<span>No footage of your own?</span>
-					<a href="#" @click.prevent="loadSample" :aria-busy="loadingSample" class="try-sample-link">{{ loadingSample ? 'Loading sample…' : 'Try a sample Jupiter clip →' }}</a>
+					<a href="#" @click.prevent="loadSample('homepage')" :aria-busy="loadingSample" class="try-sample-link">{{ loadingSample ? 'Loading sample…' : 'Try a sample Jupiter clip →' }}</a>
 				</p>
 
 				<div v-if="liteModeClient" class="lite-mode-warning">
@@ -339,7 +339,7 @@
 				<span class="gallery-pick-eyebrow">From the gallery</span>
 				<span class="gallery-pick-title">{{ featuredStack.title || 'Untitled' }}</span>
 				<span class="gallery-pick-by">by {{ featuredStack.name }}</span>
-				<span class="gallery-pick-cta">See all community stacks
+				<span class="gallery-pick-cta">See stacks from other astrophotographers
 					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13m0 0-5-5m5 5-5 5" /></svg>
 				</span>
 			</span>
@@ -427,6 +427,7 @@ const isMobile = inject('isMobile', ref(false));
 const liteModeClient = ref(false); // Only true after mount to avoid hydration mismatch
 
 const { track } = useTracking();
+const route = useRoute();
 const { trackPostOpen, trackPostFailed } = useDirectImageLoad();
 const advancedExpanded = ref(false);
 const showAdvanced = computed(() => advancedExpanded.value);
@@ -691,6 +692,12 @@ onMounted(async () => {
 	// (matches the value the FFmpeg-fallback code uses, isMobileDevice below).
 	if (!hadLowResSetting && isMobile.value) {
 		setLowResCropDetect(true);
+	}
+
+	// /?sample=1 starts the demo stack straight away, so a link from elsewhere
+	// (the help page) lands on a running stack instead of an empty file picker.
+	if (route.query.sample !== undefined) {
+		loadSample('link');
 	}
 });
 
@@ -1091,12 +1098,12 @@ const SAMPLE_NAME = 'jupiter-sample.avi';
 const SAMPLE_MIME = 'video/x-msvideo';
 const loadingSample = ref(false);
 
-async function loadSample() {
+async function loadSample(source = 'homepage') {
 	if (loadingSample.value) return;
 
 	// Fire analytics on click (before fetch) so intent is captured even if the
 	// sample download fails.
-	track('try_sample', { source: 'homepage' });
+	track('try_sample', { source: typeof source === 'string' ? source : 'homepage' });
 
 	// Force sensible defaults for the demo: Planet target, no frame limit.
 	// Everything else is left as the user configured it.

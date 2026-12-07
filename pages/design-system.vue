@@ -1214,6 +1214,9 @@ useHead({
 	display: flex;
 	gap: 10px;
 	align-items: flex-start;
+	background: #0f4356;
+	padding: 16px;
+	border-radius: 10px;
 }
 
 .kebab-btn {
@@ -1228,27 +1231,31 @@ useHead({
 }
 
 .kebab-dropdown-static {
-	background: #fefefe;
-	border-radius: 6px;
-	box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+	background: #11323f;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(3, 11, 20, 0.5);
 	min-width: 180px;
 	overflow: hidden;
+	padding: 4px;
 }
 
 .kebab-dropdown-static button {
 	display: block;
 	width: 100%;
-	padding: 10px 15px;
+	padding: 10px 14px;
 	border: none;
 	background: none;
+	border-radius: 7px;
 	text-align: left;
 	cursor: pointer;
 	font-size: 14px;
-	color: #333;
+	color: #bdd2d8;
 }
 
 .kebab-dropdown-static button:hover {
-	background: #f0f0f0;
+	background: rgba(255, 255, 255, 0.07);
+	color: #eef5f7;
 }
 
 /* Color swatches */

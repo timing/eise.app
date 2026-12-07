@@ -57,7 +57,6 @@
 						<div class="menu-divider only-below-700"></div>
 						<NuxtLink to="/about/" @click="menuOpen = false">About Eise.app</NuxtLink>
 						<NuxtLink to="/about/help/" @click="menuOpen = false">Help & How it Works</NuxtLink>
-						<NuxtLink to="/about/architecture/" @click="menuOpen = false">Technical Architecture</NuxtLink>
 						<NuxtLink to="/about/planetary-stacking-software-comparison/" @click="menuOpen = false">Stacking Software Comparison</NuxtLink>
 						<div class="menu-divider"></div>
 						<NuxtLink to="/tools/" @click="menuOpen = false">SER Tools</NuxtLink>
@@ -67,33 +66,13 @@
 		</header>
 
 		<!-- <main>, not a div, so crawlers and HTML-to-text converters can tell the
-		     page body apart from the header, the affiliate aside and the footer. -->
+		     page body apart from the header and the footer. -->
 		<main class="app-content">
 			<slot />
 		</main>
 
 		<div class="clearb"></div>
 
-		<aside v-if="showAffiliate" class="affiliate-banner">
-			<p class="affiliate-disclosure">Advertisement</p>
-			<a href="https://www.astroshop.eu/telescopes/zwo-smart-telescope-ap-50-260-seestar-s50-pro/p,93251?affiliate_id=Eiseapp"
-				target="_blank"
-				rel="sponsored noopener nofollow"
-				class="affiliate-link"
-				data-no-track
-				@click="onAffiliateClick">
-				<img
-					src="/seestar-s50-pro.webp"
-					alt="ZWO Seestar S50 Pro smart telescope"
-					loading="lazy"
-					width="2560"
-					height="1600"
-					class="affiliate-image" />
-				<p class="affiliate-caption">
-					Seestars are perfect for sun, moon, and deep sky. Not planets, but you could give Jupiter a try.
-				</p>
-			</a>
-		</aside>
 
 		<footer class="site-footer" :class="{ 'site-footer--content': !showLogger }">
 			<div class="site-footer-inner">
@@ -215,19 +194,6 @@ const showLogger = computed(() => {
 	const p = route.path;
 	return !(p.startsWith('/about') || p.startsWith('/download'));
 });
-
-// Hide the affiliate banner on admin pages where it makes no sense.
-const showAffiliate = computed(() => !route.path.startsWith('/admin'));
-
-function onAffiliateClick(event) {
-	if (typeof window !== 'undefined' && window.eise?.track) {
-		window.eise.track('affiliate_click', {
-			partner: 'zwo',
-			product: 'seestar-s50-pro',
-			url: event.currentTarget.href,
-		});
-	}
-}
 
 const runtimeConfig = useRuntimeConfig();
 const buildDate = computed(() => {
@@ -406,12 +372,14 @@ watch(() => route.path, () => {
 	position: absolute;
 	top: calc(100% + 8px);
 	right: 0;
-	background: #fefefe;
-	border-radius: 6px;
-	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+	background: var(--eise-panel);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(3, 11, 20, 0.5);
 	z-index: 100;
 	min-width: 240px;
 	overflow: hidden;
+	padding: 4px;
 	display: none;
 }
 .hamburger-menu.open .menu-dropdown {
@@ -419,21 +387,22 @@ watch(() => route.path, () => {
 }
 .menu-dropdown a {
 	display: block;
-	padding: 12px 16px;
-	color: #333;
+	padding: 10px 14px;
+	border-radius: 7px;
+	color: var(--eise-body);
 	text-decoration: none;
 	border: none;
 	font-size: 14px;
 	background: none;
 }
 .menu-dropdown a:hover {
-	background: #f5f5f5;
-	color: #333;
+	background: rgba(255, 255, 255, 0.07);
+	color: var(--eise-bright);
 }
 .menu-divider {
 	height: 1px;
-	background: #e0e0e0;
-	margin: 4px 0;
+	background: var(--eise-panel-line);
+	margin: 5px 8px;
 }
 
 /* Menu-only items are hidden by default; each shows in the hamburger only when
@@ -476,54 +445,6 @@ watch(() => route.path, () => {
 	.hide-below-460 { display: none !important; }
 	.only-below-460 { display: block !important; }
 }
-.affiliate-banner {
-	max-width: 520px;
-	margin: 48px auto 0;
-	padding: 0 20px;
-	text-align: center;
-}
-.affiliate-disclosure {
-	font-size: 11px;
-	text-transform: uppercase;
-	letter-spacing: 1.5px;
-	color: #888;
-	margin: 0 0 8px 0;
-}
-.affiliate-link {
-	display: block;
-	text-decoration: none;
-	color: inherit;
-	border: 0;
-	outline: 0;
-}
-.affiliate-link:focus-visible {
-	outline: 2px solid #8CCF7E;
-	outline-offset: 4px;
-	border-radius: 10px;
-}
-.affiliate-image {
-	display: block;
-	width: 100%;
-	height: auto;
-	border: 0;
-	border-radius: 8px;
-	box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
-	transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-.affiliate-link:hover .affiliate-image {
-	transform: translateY(-2px);
-	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-}
-.affiliate-caption {
-	margin: 14px 0 0;
-	font-size: 14px;
-	line-height: 1.5;
-	color: rgba(var(--eise-on-dark-rgb), 0.7);
-}
-.affiliate-link:hover .affiliate-caption {
-	color: rgba(var(--eise-on-dark-rgb), 0.9);
-}
-
 .site-footer {
 	margin-top: 40px;
 	padding: 44px 28px 28px;

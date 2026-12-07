@@ -1,6 +1,6 @@
 <template>
 	<div class="page-layout page-layout-wide">
-		<div class="content content-card">
+		<div class="content content-panel">
 			<h2>Planetary Image Stacking on Mac</h2>
 			<p class="page-subtitle">A guide on how to run the full capture and stacking pipeline on OSX.</p>
 			<p>
@@ -150,68 +150,3 @@ useBreadcrumbSchema([
 	{ name: 'Planetary Stacking on Mac', url: 'https://eise.app/planetary-stacking-mac/' },
 ]);
 </script>
-
-<style scoped>
-.verdict {
-	background: #eef7ff;
-	border-left: 3px solid #1a5a99;
-	padding: 12px 18px;
-	border-radius: 4px;
-	margin: 1.5rem 0;
-}
-.verdict p {
-	margin: 0;
-}
-.table-wrapper {
-	overflow-x: auto;
-	margin: 1.5rem 0;
-}
-.comparison-table {
-	width: 100%;
-	border-collapse: collapse;
-	font-size: 14px;
-}
-.comparison-table th,
-.comparison-table td {
-	padding: 10px 12px;
-	text-align: left;
-	border-bottom: 1px solid #e5e5e5;
-}
-.comparison-table th {
-	background: #f4f4f4;
-	color: #222;
-	font-weight: 600;
-	position: sticky;
-	top: 0;
-}
-.comparison-table th:first-child {
-	min-width: 160px;
-}
-.comparison-table td {
-	color: #444;
-}
-.comparison-table td.feature-name {
-	color: #222;
-	font-weight: 600;
-}
-.comparison-table td.highlight {
-	color: #2a7a1a;
-	font-weight: 600;
-}
-.comparison-table tbody tr:hover {
-	background: rgba(0, 0, 0, 0.025);
-}
-.cta-link {
-	display: inline-block;
-	background: #8CCF7E;
-	color: #111;
-	padding: 10px 24px;
-	border-radius: 6px;
-	text-decoration: none;
-	font-weight: 600;
-	margin-top: 0.5rem;
-}
-.cta-link:hover {
-	background: #7abf6e;
-}
-</style>

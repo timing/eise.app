@@ -1,6 +1,6 @@
 <template>
 	<div class="page-layout page-layout-wide">
-		<div class="content content-card">
+		<div class="content content-panel content-panel-wide">
 			<h1>Planetary Stacking Software Comparison</h1>
 			<p>
 				Here I compare Eise.app with other stacking software, like Autostakkert!, Planetary System Stacker, and Registrax. I also created some specific pages, that go more in-depth:
@@ -21,7 +21,7 @@
 					<thead>
 						<tr>
 							<th>Feature</th>
-							<th>Eise.app</th>
+							<th class="own">Eise.app</th>
 							<th>AutoStakkert!</th>
 							<th>PSS</th>
 							<th>Planet Stacker X</th>
@@ -33,7 +33,7 @@
 					<tbody>
 						<tr>
 							<td class="feature-name">Platform</td>
-							<td class="highlight">All (browser)</td>
+							<td class="own highlight">All (browser)</td>
 							<td>Windows</td>
 							<td class="highlight">Win, Mac, Linux</td>
 							<td>macOS</td>
@@ -43,7 +43,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Installation</td>
-							<td class="highlight">None required</td>
+							<td class="own highlight">None required</td>
 							<td>Download + install</td>
 							<td>Python + dependencies</td>
 							<td class="highlight">App Store</td>
@@ -53,7 +53,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Frame analysis</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -63,7 +63,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Auto-cropping</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -73,7 +73,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Per-frame centering</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -83,7 +83,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Local alignment (APs)</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td>No</td>
@@ -93,7 +93,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Drizzle upscaling</td>
-							<td class="highlight">1.5x</td>
+							<td class="own highlight">1.5x</td>
 							<td class="highlight">1.5x, 3x</td>
 							<td>No</td>
 							<td class="highlight">1.5x, 3x</td>
@@ -103,7 +103,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">SER file support</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -113,7 +113,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">AVI support</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -123,7 +123,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">MP4/MOV support</td>
-							<td class="highlight">Built in</td>
+							<td class="own highlight">Built in</td>
 							<td>Requires user-supplied FFmpeg</td>
 							<td class="highlight">Yes</td>
 							<td>No</td>
@@ -133,7 +133,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">GPU acceleration</td>
-							<td class="highlight">Yes (WebGPU)</td>
+							<td class="own highlight">Yes (WebGPU)</td>
 							<td>No</td>
 							<td>No</td>
 							<td class="highlight">Yes (Metal)</td>
@@ -143,7 +143,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Surface mode (Moon/Sun)</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -153,7 +153,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Batch processing</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -163,7 +163,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Multi-% stacking</td>
-							<td class="highlight"><a href="#continuous-stacking">Auto 5%–90% sweep</a></td>
+							<td class="own highlight"><a href="#continuous-stacking">Auto 5%–90% sweep</a></td>
 							<td class="highlight">User-defined %</td>
 							<td>No</td>
 							<td>No</td>
@@ -173,7 +173,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Price</td>
-							<td class="highlight">Free</td>
+							<td class="own highlight">Free</td>
 							<td class="highlight">Free</td>
 							<td class="highlight">Free</td>
 							<td class="highlight">Free</td>
@@ -183,7 +183,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Open source</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td>No</td>
 							<td class="highlight">Yes</td>
 							<td>No</td>
@@ -220,7 +220,7 @@
 					<thead>
 						<tr>
 							<th>Feature</th>
-							<th>Eise.app</th>
+							<th class="own">Eise.app</th>
 							<th>Registax 6</th>
 							<th>LuckyStackWorker</th>
 							<th>PSS</th>
@@ -232,7 +232,7 @@
 					<tbody>
 						<tr>
 							<td class="feature-name">Platform</td>
-							<td class="highlight">All (browser)</td>
+							<td class="own highlight">All (browser)</td>
 							<td>Windows</td>
 							<td class="highlight">Win, Mac, Linux</td>
 							<td class="highlight">Win, Mac, Linux</td>
@@ -242,7 +242,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Wavelet sharpening</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes (6-layer)</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -252,7 +252,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Deconvolution</td>
-							<td class="highlight">Yes (Richardson-Lucy)</td>
+							<td class="own highlight">Yes (Richardson-Lucy)</td>
 							<td>No</td>
 							<td class="highlight">Yes (adaptive)</td>
 							<td>No</td>
@@ -262,7 +262,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">RGB alignment</td>
-							<td class="highlight">Yes (auto)</td>
+							<td class="own highlight">Yes (auto)</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -272,7 +272,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Color adjustments</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td>Limited</td>
 							<td class="highlight">Yes</td>
 							<td>Limited</td>
@@ -282,7 +282,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Derotation</td>
-							<td>No</td>
+							<td class="own">No</td>
 							<td>No</td>
 							<td class="highlight">Yes (since v7)</td>
 							<td>No</td>
@@ -292,7 +292,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Also does stacking</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td>Yes (outdated)</td>
 							<td>No</td>
 							<td class="highlight">Yes</td>
@@ -302,7 +302,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">GPU acceleration</td>
-							<td class="highlight">Yes (WebGPU + WebGL)</td>
+							<td class="own highlight">Yes (WebGPU + WebGL)</td>
 							<td>No</td>
 							<td>No</td>
 							<td>No</td>
@@ -312,7 +312,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">16-bit support</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -322,7 +322,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Price</td>
-							<td class="highlight">Free</td>
+							<td class="own highlight">Free</td>
 							<td class="highlight">Free</td>
 							<td class="highlight">Free</td>
 							<td class="highlight">Free</td>
@@ -332,7 +332,7 @@
 						</tr>
 						<tr>
 							<td class="feature-name">Open source</td>
-							<td class="highlight">Yes</td>
+							<td class="own highlight">Yes</td>
 							<td>No</td>
 							<td class="highlight">Yes</td>
 							<td class="highlight">Yes</td>
@@ -451,55 +451,20 @@ useBreadcrumbSchema([
 </script>
 
 <style scoped>
+/* Table, verdict and CTA styling is shared from app.vue (.content-panel);
+   only what is unique to this page lives here. */
 .vs-quicklinks {
-	background: #f4f4f4;
-	padding: 10px 16px;
-	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.045);
+	border: 1px solid rgba(255, 255, 255, 0.1);
+	padding: 12px 18px 12px 34px;
+	border-radius: 10px;
 	font-size: 14px;
 	line-height: 1.9;
-}
-.table-wrapper {
-	overflow-x: auto;
-	margin: 1.5rem 0;
-}
-.comparison-table {
-	width: 100%;
-	border-collapse: collapse;
-	font-size: 14px;
-}
-.comparison-table th,
-.comparison-table td {
-	padding: 10px 12px;
-	text-align: left;
-	border-bottom: 1px solid #e5e5e5;
-}
-.comparison-table th {
-	background: #f4f4f4;
-	color: #222;
-	font-weight: 600;
-	position: sticky;
-	top: 0;
-}
-.comparison-table th:first-child {
-	min-width: 160px;
-}
-.comparison-table td {
-	color: #444;
-}
-.comparison-table td.feature-name {
-	color: #222;
-	font-weight: 600;
-}
-.comparison-table td.highlight {
-	color: #2a7a1a;
-	font-weight: 600;
+	max-width: 68ch;
 }
 .comparison-table td.highlight a {
 	color: inherit;
 	text-decoration: underline;
-}
-.comparison-table tbody tr:hover {
-	background: rgba(0, 0, 0, 0.025);
 }
 .video-embed {
 	max-width: 560px;
@@ -511,29 +476,12 @@ useBreadcrumbSchema([
 	height: auto;
 	display: block;
 	border: 0;
-	border-radius: 6px;
+	border-radius: 8px;
 }
 .video-fallback {
 	margin: 6px 0 0;
-	font-size: 14px;
+	font-size: 13px;
 	text-align: right;
-}
-h4 {
-	color: #1a1a1a;
-	margin-top: 1.5rem;
-	margin-bottom: 0.5rem;
-}
-.cta-link {
-	display: inline-block;
-	background: #8CCF7E;
-	color: #111;
-	padding: 10px 24px;
-	border-radius: 6px;
-	text-decoration: none;
-	font-weight: 600;
-	margin-top: 0.5rem;
-}
-.cta-link:hover {
-	background: #7abf6e;
+	color: var(--eise-muted-2);
 }
 </style>

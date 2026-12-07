@@ -67,7 +67,7 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
 - **Design System Reference**: See `/design-system` page for inventory of UI components and styles.
 - **Reuse existing styles**: Check `app.vue` for global styles before adding new CSS.
 - **Avoid duplication**: Check the design system before creating new button styles, message styles, or form controls.
-- **Dropdowns/Menus**: Use the kebab-dropdown pattern from `PostProcessor.vue`. Light theme: `background: #fefefe`, `box-shadow: 0 2px 10px rgba(0,0,0,0.2)`, `border-radius: 6px`. Buttons: `color: #333`, `font-weight: bold`, hover `background: #f0f0f0`.
+- **Dropdowns/Menus**: Use the kebab-dropdown pattern from `PostProcessor.vue`. Dark theme: `background: var(--eise-panel)`, `border: 1px solid var(--eise-panel-border)`, `border-radius: 10px`, `box-shadow: 0 12px 32px rgba(3, 11, 20, 0.5)`, `padding: 4px`. Items: `color: var(--eise-body)`, `border-radius: 7px`, hover `background: rgba(255, 255, 255, 0.07)` with `color: var(--eise-bright)`. The header menu in `layouts/default.vue` and the zoom menu in `ZoomableCanvas.vue` use the same treatment.
 
 ## Key Technical Details
 

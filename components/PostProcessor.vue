@@ -3099,13 +3099,15 @@ canvas {
 	position: absolute;
 	top: 100%;
 	right: 0;
-	margin-top: 4px;
-	background: #fefefe;
-	border-radius: 6px;
-	box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+	margin-top: 6px;
+	background: var(--eise-panel);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(3, 11, 20, 0.5);
 	z-index: 100;
 	min-width: 180px;
 	overflow: hidden;
+	padding: 4px;
 }
 .kebab-dropdown button {
 	display: block;
@@ -3116,11 +3118,13 @@ canvas {
 	text-align: left;
 	cursor: pointer;
 	font-size: 14px;
-	font-weight: bold;
-	color: #333;
+	font-weight: 500;
+	border-radius: 7px;
+	color: var(--eise-body);
 }
 .kebab-dropdown button:hover {
-	background: #f0f0f0;
+	background: rgba(255, 255, 255, 0.07);
+	color: var(--eise-bright);
 }
 
 /* RGB alignment: checkbox left, manual toggle right, on one line. */
