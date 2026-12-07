@@ -572,6 +572,10 @@ const pathFilter = ref('');
 // datalist doesn't collapse to one entry as soon as a filter is applied.
 const pathOptions = ref([]);
 let pathDebounce = null;
+// The path value the dashboard was last refetched for, so a change that an
+// explicit apply (Enter, the clear button, a click in Top pages) has already
+// fetched does not queue a second round trip behind the debounce.
+let lastAppliedPath = '';
 
 const summary = ref(null);
 const pages = ref([]);
@@ -725,86 +729,98 @@ function currentRangeMs() {
 	return { from: null, to: null };
 }
 
+// Restoring the saved filters and registering the watchers that save them
+// both happen here, synchronously in setup, and in that order: the restore
+// must not look like a user edit, and every later edit must be saved. Doing
+// this inside onMounted meant the watchers only existed once the first load
+// had come back from the network, so clearing the page path in that window
+// changed the dashboard but never reached localStorage, and the filter came
+// back on the next visit. Watchers created after an await are also outside
+// the component's effect scope, so they outlived it.
+try {
+	const saved = JSON.parse(localStorage.getItem(RANGE_STORAGE_KEY) || 'null');
+	if (saved && ranges.some(r => r.key === saved.rangeKey)) {
+		rangeKey.value = saved.rangeKey;
+		if (saved.customFrom) customFrom.value = saved.customFrom;
+		if (saved.customTo) customTo.value = saved.customTo;
+	}
+} catch {}
+try {
+	const savedChart = JSON.parse(localStorage.getItem(CHART_STORAGE_KEY) || 'null');
+	if (savedChart) {
+		if (typeof savedChart.metric === 'string') chartMetric.value = savedChart.metric;
+		if (savedChart.bucket === 'hour' || savedChart.bucket === 'day') chartBucket.value = savedChart.bucket;
+	}
+} catch {}
+try {
+	const savedOs = localStorage.getItem(OS_STORAGE_KEY);
+	if (savedOs) osFilter.value = savedOs;
+} catch {}
+try {
+	const savedPath = localStorage.getItem(PATH_STORAGE_KEY);
+	if (savedPath) pathFilter.value = savedPath;
+} catch {}
+// The first load fetches whatever was restored, so that counts as applied.
+lastAppliedPath = pathFilter.value;
+
+watch([rangeKey, customFrom, customTo], () => {
+	try {
+		localStorage.setItem(RANGE_STORAGE_KEY, JSON.stringify({
+			rangeKey: rangeKey.value,
+			customFrom: customFrom.value,
+			customTo: customTo.value,
+		}));
+	} catch {}
+});
+
+watch([chartMetric, chartBucket], () => {
+	try {
+		localStorage.setItem(CHART_STORAGE_KEY, JSON.stringify({
+			metric: chartMetric.value,
+			bucket: chartBucket.value,
+		}));
+	} catch {}
+});
+
+watch(siteId, async v => {
+	try { if (v) localStorage.setItem(SITE_STORAGE_KEY, v); } catch {}
+	if (v) {
+		await fetchOsOptions();
+		startLivePolling();
+	}
+});
+
+watch(osFilter, v => {
+	try { localStorage.setItem(OS_STORAGE_KEY, v || ''); } catch {}
+	fetchLive();
+});
+
+watch(pathFilter, v => {
+	try { localStorage.setItem(PATH_STORAGE_KEY, v || ''); } catch {}
+	if (v === lastAppliedPath) return;
+	cancelPathDebounce();
+	pathDebounce = setTimeout(() => {
+		pathDebounce = null;
+		lastAppliedPath = pathFilter.value;
+		fetchAll();
+		fetchLive();
+	}, PATH_DEBOUNCE_MS);
+});
+
+watch([includeAdmin, includeBots], () => fetchLive());
+
 onMounted(async () => {
-	try {
-		const saved = JSON.parse(localStorage.getItem(RANGE_STORAGE_KEY) || 'null');
-		if (saved && ranges.some(r => r.key === saved.rangeKey)) {
-			rangeKey.value = saved.rangeKey;
-			if (saved.customFrom) customFrom.value = saved.customFrom;
-			if (saved.customTo) customTo.value = saved.customTo;
-		}
-	} catch {}
-	try {
-		const savedChart = JSON.parse(localStorage.getItem(CHART_STORAGE_KEY) || 'null');
-		if (savedChart) {
-			if (typeof savedChart.metric === 'string') chartMetric.value = savedChart.metric;
-			if (savedChart.bucket === 'hour' || savedChart.bucket === 'day') chartBucket.value = savedChart.bucket;
-		}
-	} catch {}
-	try {
-		const savedOs = localStorage.getItem(OS_STORAGE_KEY);
-		if (savedOs) osFilter.value = savedOs;
-	} catch {}
-	try {
-		const savedPath = localStorage.getItem(PATH_STORAGE_KEY);
-		if (savedPath) pathFilter.value = savedPath;
-	} catch {}
-
-	watch([rangeKey, customFrom, customTo], () => {
-		try {
-			localStorage.setItem(RANGE_STORAGE_KEY, JSON.stringify({
-				rangeKey: rangeKey.value,
-				customFrom: customFrom.value,
-				customTo: customTo.value,
-			}));
-		} catch {}
-	});
-
-	watch([chartMetric, chartBucket], () => {
-		try {
-			localStorage.setItem(CHART_STORAGE_KEY, JSON.stringify({
-				metric: chartMetric.value,
-				bucket: chartBucket.value,
-			}));
-		} catch {}
-	});
-
 	await fetchSites();
 	if (sites.value.length) {
 		let savedSite = null;
 		try { savedSite = localStorage.getItem(SITE_STORAGE_KEY); } catch {}
+		// Setting this runs the watcher above, which loads the OS list and
+		// starts the live poll.
 		siteId.value = (savedSite && sites.value.some(s => s.site_id === savedSite))
 			? savedSite
 			: sites.value[0].site_id;
-		await fetchOsOptions();
 		await fetchAll();
-		startLivePolling();
 	}
-
-	watch(siteId, async v => {
-		try { if (v) localStorage.setItem(SITE_STORAGE_KEY, v); } catch {}
-		if (v) {
-			await fetchOsOptions();
-			startLivePolling();
-		}
-	});
-
-	watch(osFilter, v => {
-		try { localStorage.setItem(OS_STORAGE_KEY, v || ''); } catch {}
-		fetchLive();
-	});
-
-	watch(pathFilter, v => {
-		try { localStorage.setItem(PATH_STORAGE_KEY, v || ''); } catch {}
-		cancelPathDebounce();
-		pathDebounce = setTimeout(() => {
-			pathDebounce = null;
-			fetchAll();
-			fetchLive();
-		}, PATH_DEBOUNCE_MS);
-	});
-
-	watch([includeAdmin, includeBots], () => fetchLive());
 
 	document.addEventListener('visibilitychange', onVisibilityChange);
 
@@ -858,6 +874,7 @@ function cancelPathDebounce() {
 // than waiting out the debounce.
 function applyPathNow() {
 	cancelPathDebounce();
+	lastAppliedPath = pathFilter.value;
 	fetchAll();
 	fetchLive();
 }
