@@ -44,6 +44,40 @@
 		<loc>https://eise.app/tools/</loc>
 	</url>
 	<url>
+		<loc>https://eise.app/gallery/uranus-miranda-ariel-and-titania-by-yanthov-5b6d53/</loc>
+		<lastmod>2026-12-09</lastmod>
+		<image:image>
+			<image:loc>https://img.eise.app/5b6d53d6264923b6d4c4449573013545/full.png</image:loc>
+			<image:title>Uranus, Miranda, Ariel, and Titania by yAnthov</image:title>
+		</image:image>
+	</url>
+	<url>
+		<loc>https://eise.app/gallery/neptune-by-yanthov-f8f5ea/</loc>
+		<lastmod>2026-12-09</lastmod>
+		<image:image>
+			<image:loc>https://img.eise.app/f8f5eafe4dfed88f51e6a82fff595a77/full.png</image:loc>
+			<image:title>Neptune by yAnthov</image:title>
+		</image:image>
+	</url>
+	<url>
+		<loc>https://eise.app/gallery/saturn-titan-and-rhea-by-cosmosch-61b622/</loc>
+		<lastmod>2026-12-08</lastmod>
+		<image:image>
+			<image:loc>https://img.eise.app/61b622e2af30dc31ae56385d2a67afbf/full.png</image:loc>
+			<image:title>Saturn Titan And Rhea by CosmosCH</image:title>
+			<image:caption>Celestron 4SE + SV205 Camera, 2,000 Frames</image:caption>
+		</image:image>
+	</url>
+	<url>
+		<loc>https://eise.app/gallery/cool-lunar-shot-cd9d39/</loc>
+		<lastmod>2026-12-07</lastmod>
+		<image:image>
+			<image:loc>https://img.eise.app/cd9d3942ece0eabc6202635d64065859/full.png</image:loc>
+			<image:title>cool lunar shot by .</image:title>
+			<image:caption>another cool luner shot</image:caption>
+		</image:image>
+	</url>
+	<url>
 		<loc>https://eise.app/gallery/saturn-by-yanthov-0d5d66/</loc>
 		<lastmod>2026-12-06</lastmod>
 		<image:image>

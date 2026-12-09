@@ -311,7 +311,7 @@
 	<!-- Welcome content: only show when not processing -->
 	<div class="content home-intro" v-if="!isProcessing">
 		<h1 class="home-title">Welcome to Eise.app</h1>
-		<p class="intro">Eise.app is a free browser-based planetary image stacker for astrophotography. Turn your video of Jupiter, Saturn, Mars, the Moon, or the Sun into a detailed image. Runs entirely in your browser.</p>
+		<p class="intro">Eise.app is a free browser-based planetary image stacker for astrophotography. Turn your video of Jupiter, Saturn, Mars, the Moon, or the Sun into a detailed image. Runs entirely in your browser or can be <NuxtLink to="/download/">downloaded</NuxtLink> for full offline use.</p>
 
 		<div class="comparison-images">
 			<figure class="comparison-figure">
@@ -347,7 +347,7 @@
 
 
 		<h2 class="home-h2">File support (no PIPP needed!)</h2>
-		<p>Eise supports a wide range of video files like SER, AVI, MP4, MOV and raw image formats. If you select a video, the frames will be stacked and the postprocessor opens. If you select multiple videos you can either start batch mode to have one stack per video, or you can combine all frames into one stack. In batch mode you can also export all separate frames as a video. Nice for a Jupiter rotation video. Let me know if your file format does not work.</p>
+		<p>Eise supports a wide range of video files like SER, AVI, MP4, MOV and raw image formats. If you select a video, the frames will be stacked and the postprocessor opens. If you select multiple videos you can either start batch mode to have one stack per video, or you can combine all frames into one stack. In batch mode you can also export all separate frames as a video. Nice for a <NuxtLink to="/about/help/#batch">Jupiter rotation timelapse</NuxtLink>. Let me know if your file format does not work.</p>
 
 		<dl class="spec-rows">
 			<div class="spec-row">
