@@ -413,6 +413,7 @@ import {
 } from '@/composables/useDirectImageLoad';
 import { getVariant } from '@/composables/useAbTest';
 import { useLiteMemoryLimits } from '@/composables/useLiteMemoryLimits';
+import { useDesktopSettings } from '@/composables/useDesktopSettings';
 
 // Lite mode: auto-enabled on mobile OR when WebGPU unavailable
 // Limitations: max 100 frames, no drizzle, 8-bit, limited UI
@@ -441,6 +442,9 @@ const { detectPlatform, checkFileSize } = useLiteMemoryLimits();
 
 const { openFeedback } = useFeedback();
 const { $ffmpeg, $loadFFmpeg, $recycleFFmpeg } = useNuxtApp();
+// Desktop shell facts, used to give FFmpeg failures the right advice: an old
+// Electron build cannot run FFmpeg at all and the in-app updater cannot fix it.
+const { isElectron, appVersion, hydrateDesktopSettings, isOutdatedDesktopShell } = useDesktopSettings();
 
 async function openErrorFeedback(event) {
 	const opened = await openFeedback({
@@ -675,6 +679,7 @@ onMounted(async () => {
 	} catch {}
 
 	loadSettings();
+	hydrateDesktopSettings();
 	try {
 		advancedExpanded.value = localStorage.getItem('eise-advanced-expanded') === 'true';
 	} catch {}
@@ -1217,6 +1222,19 @@ function showActionableError(message, alternatives) {
 	eventBusEmit('show-error');
 }
 
+// Headline for the card above. Inside the desktop app "your browser" is simply
+// untrue, and on an outdated shell the honest statement is that this copy of
+// the app is too old — that is the fact the user needs to act on.
+function ffmpegUnsupportedMessage({ context = 'video' } = {}) {
+	const what = context === 'image' ? 'image converter' : 'video decoder';
+	if (isElectron.value) {
+		return isOutdatedDesktopShell()
+			? `This version of the Eise desktop app can't run the ${what} needed for this file. Newer versions can:`
+			: `Eise can't run the ${what} needed for this file. It's missing a feature (SharedArrayBuffer) that FFmpeg needs. You have a few options:`;
+	}
+	return `Your browser can't run the ${what} needed for this file. It's missing a feature (SharedArrayBuffer) that FFmpeg needs. You have a few options:`;
+}
+
 function ffmpegUnsupportedAlternatives({ context = 'video' } = {}) {
 	const fileHint = context === 'image'
 		? {
@@ -1227,6 +1245,35 @@ function ffmpegUnsupportedAlternatives({ context = 'video' } = {}) {
 			label: 'Use a file format that runs in your browser',
 			description: 'SER and AVI files from capture software (SharpCap, FireCapture, etc.) work directly, no FFmpeg needed.'
 		};
+	// Inside the desktop app, the browser-oriented advice below is wrong in both
+	// directions: it tells people to download the app they are already running,
+	// and it omits the one thing that would actually fix them.
+	//
+	// Builds before FFMPEG_FIX_VERSION shipped a shell where SharedArrayBuffer
+	// was undefined, so FFmpeg could never load. The in-app updater only swaps
+	// the web bundle, never the shell, so those installs stay broken however
+	// current their UI is and a new installer is the only cure.
+	if (isElectron.value) {
+		if (isOutdatedDesktopShell()) {
+			return [
+				{
+					label: 'Update the desktop app',
+					description: `This copy of Eise is too old to decode this file${appVersion.value ? ` (version ${appVersion.value})` : ''}. Updating inside the app only refreshes the interface, so download the latest version to fix it.`,
+					url: '/download/'
+				},
+				fileHint,
+			];
+		}
+		// Current shell, yet the capability is still missing. An update would not
+		// help and claiming otherwise would send the user in a circle.
+		return [
+			fileHint,
+			{
+				label: 'Let me know about this',
+				description: 'This build should be able to decode this file, so something unexpected is going on. A quick report helps fix it.'
+			}
+		];
+	}
 	return [
 		fileHint,
 		{
@@ -1973,15 +2020,26 @@ async function processFiles(files, options = {}) {
 				// fired and this is a failed job; reaching it directly means we turned
 				// the user away before any job began, which is the file_rejected
 				// funnel. Same split app.vue makes on `stackInFlight`.
+				// shell_outdated separates the two populations that land here: desktop
+				// installs predating the FFmpeg fix, which a new installer cures, and
+				// genuinely unsupported browsers, which it does not. Without it both
+				// arrive as one undifferentiated reason and there is no way to watch
+				// the old installs drain away as people update.
 				const reason = `ffmpeg_unsupported: ${err.reason || err.message}`;
+				const shellProps = {
+					failed_in: 'loadFFmpeg',
+					is_electron: isElectron.value,
+					app_version: appVersion.value || null,
+					shell_outdated: isOutdatedDesktopShell(),
+				};
 				if (stackStartEmitted) {
-					trackStackFailed(reason, { failed_in: 'loadFFmpeg' });
+					trackStackFailed(reason, shellProps);
 				} else {
 					eventBusEmit('file-rejected', { source: 'loadFFmpeg', message: reason });
 				}
 				showActionableError(
-					"Your browser can't run the video decoder needed for this file. It's missing a feature (SharedArrayBuffer) that FFmpeg needs. You have a few options:",
-					ffmpegUnsupportedAlternatives()
+					ffmpegUnsupportedMessage({ context: 'video' }),
+					ffmpegUnsupportedAlternatives({ context: 'video' })
 				);
 				return;
 			}
@@ -2327,7 +2385,7 @@ async function processFiles(files, options = {}) {
 					if (err instanceof FFmpegUnsupportedError) {
 						trackPostFailed(file, 'ffmpeg_unsupported', { failed_in: 'processFiles' });
 						showActionableError(
-							"Your browser can't run the image converter needed for this format. It's missing a feature (SharedArrayBuffer) that FFmpeg needs. You have a few options:",
+							ffmpegUnsupportedMessage({ context: 'image' }),
 							ffmpegUnsupportedAlternatives({ context: 'image' })
 						);
 						return;
