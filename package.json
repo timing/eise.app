@@ -1,6 +1,6 @@
 {
   "name": "eise",
-  "version": "2026.09.26",
+  "version": "2026.12.09",
   "private": true,
   "type": "module",
   "main": "electron/main.js",
