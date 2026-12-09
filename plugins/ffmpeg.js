@@ -57,6 +57,9 @@ export default defineNuxtPlugin(nuxtApp => {
 		});
 	}
 
+	const CORE_URL = '/ffmpeg/ffmpeg-core.js';
+	const CORE_LOAD_TIMEOUT_MS = 60_000;
+
 	const loadFFmpeg = async () => {
 		if (isLoaded) return;
 
@@ -64,6 +67,11 @@ export default defineNuxtPlugin(nuxtApp => {
 		// Android/iOS in-app browsers (HeyTap, Samsung Internet on older versions,
 		// pre-16.4 iOS Safari) don't expose SAB even when we send COOP/COEP, so
 		// we fail fast with a distinguishable error before touching ffmpeg.load().
+		//
+		// Logged before the throw: this line is the only record of why FFmpeg
+		// was unavailable, and without it the throw is invisible in the log tail
+		// we ship with stack telemetry.
+		addLog(`FFmpeg preflight: SharedArrayBuffer=${typeof SharedArrayBuffer !== 'undefined'} crossOriginIsolated=${typeof crossOriginIsolated !== 'undefined' ? crossOriginIsolated : 'undefined'} origin=${window.location.origin}`);
 		if (typeof SharedArrayBuffer === 'undefined') {
 			throw new FFmpegUnsupportedError('SharedArrayBuffer is not available');
 		}
@@ -72,12 +80,21 @@ export default defineNuxtPlugin(nuxtApp => {
 			addLog('Initializing FFmpeg...');
 			ffmpeg = createFFmpeg({
 				log: true,
-				corePath: '/ffmpeg/ffmpeg-core.js',
+				corePath: CORE_URL,
 			});
 		}
 
 		try {
-			await ffmpeg.load();
+			// ffmpeg.load() has no internal timeout and the 0.10 loader can leave
+			// its promise pending indefinitely, so bound it here. A timeout is a
+			// real, reportable failure; a hang is not.
+			await Promise.race([
+				ffmpeg.load(),
+				new Promise((_, reject) => setTimeout(
+					() => reject(new Error(`FFmpeg load timed out after ${CORE_LOAD_TIMEOUT_MS / 1000}s`)),
+					CORE_LOAD_TIMEOUT_MS,
+				)),
+			]);
 			isLoaded = true;
 		} catch (err) {
 			const errorMsg = err?.message || String(err);

@@ -36,14 +36,31 @@ function useExistingProfileIfPresent() {
   }
 }
 
-// Enable WebGPU. Vulkan is a Linux concern only: WebGPU goes through Metal on
-// macOS and D3D12 on Windows, so forcing it there buys nothing. Note that
-// appendSwitch REPLACES the value for a switch rather than appending to it, so
-// any future Chromium feature has to comma-join onto this one call.
+// Enable WebGPU.
 app.commandLine.appendSwitch('enable-unsafe-webgpu');
+
+/**
+ * Chromium feature flags. appendSwitch REPLACES the value for a switch rather
+ * than appending to it, so every feature has to go through this one
+ * comma-joined call.
+ *
+ * SharedArrayBuffer: ffmpeg.wasm's pthread runtime needs SAB, and SAB is gated
+ * behind cross-origin isolation. protocol.js sets COOP/COEP on every app://
+ * response, but Chromium does not grant cross-origin isolation to a custom
+ * non-HTTP scheme, so `crossOriginIsolated` is false and SAB is undefined in
+ * the renderer. The result was that FFmpeg threw FFmpegUnsupportedError before
+ * it ever loaded, for every desktop install, for at least 90 days — and because
+ * the thrown error's handler shows a card and returns without a terminal event,
+ * it produced silent and cancelled jobs rather than anything reportable.
+ *
+ * Vulkan is a Linux concern only: WebGPU goes through Metal on macOS and D3D12
+ * on Windows, so forcing it there buys nothing.
+ */
+const chromiumFeatures = ['SharedArrayBuffer'];
 if (process.platform === 'linux') {
-  app.commandLine.appendSwitch('enable-features', 'Vulkan');
+  chromiumFeatures.push('Vulkan');
 }
+app.commandLine.appendSwitch('enable-features', chromiumFeatures.join(','));
 
 /**
  * GPU stability switches. Stacking issues long compute dispatches, which is the
@@ -161,6 +178,41 @@ function createWindow(appFilesDir) {
       shell.openExternal(url);
     }
   });
+
+  // EISE_RENDERER_LOG=1 mirrors the renderer's console into the main process
+  // stdout. Renderer output normally only exists inside devtools, which makes a
+  // headless or scripted run of the app produce no diagnostics at all. Off by
+  // default so shipped builds stay quiet. Deliberately does NOT open devtools:
+  // the point of the mirror is not needing it, and it is a keystroke away.
+  if (process.env.EISE_RENDERER_LOG === '1') {
+    win.webContents.on('console-message', (...args) => {
+      // Electron 35+ passes a single details object; older versions pass
+      // (event, level, message, line, sourceId). Accept both.
+      const details = args[0];
+      const message = typeof details === 'object' && details !== null && 'message' in details
+        ? details.message
+        : args[2];
+      const level = typeof details === 'object' && details !== null && 'level' in details
+        ? details.level
+        : args[1];
+      console.log(`[renderer:${level}] ${message}`);
+    });
+    // Report the two capabilities that decide whether ffmpeg.wasm can run at
+    // all, so a scripted launch answers that question without anyone having to
+    // open a page and read it.
+    win.webContents.on('did-finish-load', async () => {
+      try {
+        const probe = await win.webContents.executeJavaScript(
+          '({ sab: typeof SharedArrayBuffer !== "undefined",'
+          + '   coi: typeof crossOriginIsolated !== "undefined" ? crossOriginIsolated : null,'
+          + '   origin: location.origin })',
+        );
+        console.log(`[probe] SharedArrayBuffer=${probe.sab} crossOriginIsolated=${probe.coi} origin=${probe.origin}`);
+      } catch (err) {
+        console.log('[probe] failed:', err.message);
+      }
+    });
+  }
 
   // Register protocol file handler
   registerHandler(appFilesDir);
@@ -302,8 +354,17 @@ app.whenReady().then(() => {
 
   const win = createWindow(appFilesDir);
 
-  // Start background update checker after a short delay
-  setTimeout(() => startUpdateChecker(win, appFilesDir), 10_000);
+  // Start background update checker after a short delay.
+  //
+  // EISE_NO_UPDATE=1 skips it. The checker downloads the live eise.app bundle
+  // into userData/app-files, and getAppFilesDir() prefers that over the bundled
+  // copy, so without this a local test build silently becomes production on the
+  // next launch and you debug the wrong code.
+  if (process.env.EISE_NO_UPDATE === '1') {
+    console.log('EISE_NO_UPDATE=1 — skipping the web bundle update checker');
+  } else {
+    setTimeout(() => startUpdateChecker(win, appFilesDir), 10_000);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

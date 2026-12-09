@@ -12,5 +12,6 @@ Content-Signal: search=yes, ai-input=yes, ai-train=yes
 # actually keeps them out of the index; this block just saves crawl budget.
 Disallow: /admin/
 Disallow: /design-system/
+Disallow: /settings/
 
 Sitemap: https://eise.app/sitemap.xml

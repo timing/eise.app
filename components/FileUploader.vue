@@ -1932,8 +1932,6 @@ async function processFiles(files, options = {}) {
 					is_mobile: isMobileDevice.value,
 				});
 			}
-		} else if (effectiveUseGpu.value && videoReaderVariant === 'B') {
-			addLog('Variant B: using FFmpeg directly (skipping Mediabunny)');
 		} else {
 			addLog('CPU mode: using FFmpeg directly');
 		}
@@ -1962,6 +1960,25 @@ async function processFiles(files, options = {}) {
 			await $loadFFmpeg();
 		} catch (err) {
 			if (err instanceof FFmpegUnsupportedError) {
+				// showActionableError paints the card and stops the spinner, but it
+				// emits neither `upload-error` nor a terminal, so without the calls
+				// below this ends the attempt while leaving analytics to believe the
+				// job is still running. That is exactly how the Electron
+				// SharedArrayBuffer bug stayed invisible for 90+ days: every desktop
+				// FFmpeg attempt landed here and was recorded as silent or, once the
+				// user gave up on a spinner that never moved, as a cancellation.
+				//
+				// Which terminal is correct depends on whether a job exists yet.
+				// Reaching here via the Mediabunny fallback means stack_start already
+				// fired and this is a failed job; reaching it directly means we turned
+				// the user away before any job began, which is the file_rejected
+				// funnel. Same split app.vue makes on `stackInFlight`.
+				const reason = `ffmpeg_unsupported: ${err.reason || err.message}`;
+				if (stackStartEmitted) {
+					trackStackFailed(reason, { failed_in: 'loadFFmpeg' });
+				} else {
+					eventBusEmit('file-rejected', { source: 'loadFFmpeg', message: reason });
+				}
 				showActionableError(
 					"Your browser can't run the video decoder needed for this file. It's missing a feature (SharedArrayBuffer) that FFmpeg needs. You have a few options:",
 					ffmpegUnsupportedAlternatives()
