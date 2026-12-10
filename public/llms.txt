@@ -29,7 +29,7 @@ Planetary stacking (lucky imaging) combines hundreds or thousands of video frame
 ## Pages
 
 - [Home](https://eise.app/): Main stacking interface - drop a video or image sequence and stack the sharpest frames
-- [Post Processor](https://eise.app/post-processor/): Wavelet sharpening, deconvolution, RGB alignment, color correction, crop - also usable standalone on any image
+- [Post Processor](https://eise.app/post-processor/): Sharpening (wavelets, unsharp mask or Richardson-Lucy deconvolution), RGB alignment, color correction, crop - also usable standalone on any image
 - [Download](https://eise.app/download/): Desktop builds of eise.app for macOS, Windows and Linux, for offline use
 - [Gallery](https://eise.app/gallery/): Community-published stacks of Jupiter, Saturn, Mars and the Moon made with eise.app
 - [SER Tools](https://eise.app/tools/): SER file analyzer, player and trimmer

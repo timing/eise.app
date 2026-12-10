@@ -166,15 +166,25 @@
 					<button class="tab-btn">Inactive Tab</button>
 					<button class="tab-btn active">Active Tab</button>
 				</div>
-				<div class="sharpening-tabs">
-					<button>Wavelets</button>
-					<button class="active">USM</button>
-					<button>None</button>
+			</div>
+			<!-- The real thing: .seg-group lives in app.vue and is unscoped, so
+			     this picks up the same rules PostProcessor's sharpening tabs do.
+			     It belongs on the dark panel, hence the separate example row.
+			     The last button is the icon-only "off" variant. -->
+			<div class="ds-examples ds-examples-dark">
+				<div class="seg-group">
+					<button class="seg-btn">Wavelets</button>
+					<button class="seg-btn">Unsharp Mask</button>
+					<button class="seg-btn active">Deconv</button>
+					<button class="seg-btn seg-icon" title="No sharpening" aria-label="No sharpening">
+						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M6 18 18 6" stroke-linecap="round" /></svg>
+					</button>
 				</div>
 			</div>
 			<div class="ds-variants">
-				<strong>Classes:</strong> .tabs a, .sharpening-tabs button<br>
-				<strong>Colors:</strong> inactive: #fefefe, hover: #70f1ec, active: #8CCF7E
+				<strong>Classes:</strong> .tabs a, .seg-group &gt; .seg-btn (+ .active, .seg-icon)<br>
+				<strong>Colors:</strong> inactive: var(--eise-body), hover: #ffffff on rgba(255,255,255,0.07), active: var(--eise-ink) on var(--eise-gilt)<br>
+				<strong>Note:</strong> the active tab is NOT bolded. The fill carries the selection, and bolding one tab reflows the row's widths on every switch.
 			</div>
 		</div>
 
@@ -728,12 +738,6 @@ useHead({
 	margin: 0 0 15px 0;
 }
 
-.ds-examples-dark {
-	background: var(--eise-panel);
-	flex-direction: column;
-	align-items: stretch;
-}
-
 .ds-examples {
 	background: #f9f9f9;
 	padding: 20px;
@@ -743,6 +747,14 @@ useHead({
 	flex-wrap: wrap;
 	gap: 10px;
 	align-items: flex-start;
+}
+
+/* Dark-panel example row, for components that only exist on .panel. Must stay
+   AFTER .ds-examples: same specificity, so the later rule wins the background. */
+.ds-examples-dark {
+	background: var(--eise-panel);
+	flex-direction: column;
+	align-items: stretch;
 }
 
 .ds-variants {
@@ -868,36 +880,6 @@ useHead({
 
 .tabs-demo {
 	display: flex;
-}
-
-/* Sharpening tabs */
-.sharpening-tabs {
-	display: inline-flex;
-}
-
-.sharpening-tabs button {
-	padding: 6px 12px;
-	border: 1px solid #ccc;
-	border-radius: 0;
-	margin-left: -1px;
-	background-color: #e8e8e8;
-	color: #555;
-	cursor: pointer;
-	font-size: 12px;
-}
-
-.sharpening-tabs button:first-child {
-	margin-left: 0;
-	border-radius: 4px 0 0 4px;
-}
-
-.sharpening-tabs button:last-child {
-	border-radius: 0 4px 4px 0;
-}
-
-.sharpening-tabs button.active {
-	background-color: #8CCF7E;
-	color: #111;
 }
 
 /* Messages */

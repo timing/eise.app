@@ -60,7 +60,8 @@
 │                       POST-PROCESSING                                    │
 │                      (PostProcessor.vue)                                 │
 │                                                                          │
-│   Wavelet sharpening, RGB alignment, color correction, crop             │
+│   Sharpening (wavelets, unsharp mask or Richardson-Lucy deconvolution), │
+│   RGB alignment, color correction, crop                                 │
 └─────────────────────────────────────────────────────────────────────────┘
 </pre>
 

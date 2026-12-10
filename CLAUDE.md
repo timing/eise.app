@@ -38,9 +38,10 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
 │   └── useImageReader.js    - Image sequences → GPU analyze
 │
 ├── GPU Workers (WebGPU compute):
-│   ├── webgpu_analyze_worker.js  - Demosaic, sharpness, crop detection
-│   ├── webgpu_template_match.js  - Alignment point template matching
-│   └── webgpu_stacking.js        - Frame warping and accumulation
+│   ├── webgpu_analyze_worker.js       - Demosaic, sharpness, crop detection
+│   ├── webgpu_template_match.js       - Alignment point template matching
+│   ├── webgpu_stacking.js             - Frame warping and accumulation
+│   └── webgpu_postprocessor_worker.js - Affine transforms, Richardson-Lucy deconvolution
 │
 ├── Shared Composables:
 │   ├── useWebGpuAnalyzeWorker.js - Shared GPU worker wrapper for RGBA frames
@@ -50,7 +51,7 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
 ├── CPU Fallback:
 │   └── unified_analyze_worker.js - OpenCV-WASM for non-WebGPU browsers
 │
-└── PostProcessor.vue: Wavelet sharpening, deconvolution, RGB alignment
+└── PostProcessor.vue: Sharpening (wavelets, unsharp mask or deconvolution), RGB alignment
 ```
 
 ### Stacking Pipeline (all in browser)
@@ -103,6 +104,20 @@ Both paths use `createAPGrid()` to generate alignment point coordinates (lightwe
 **Bayer Demosaicing**: Raw Bayer frames are demosaiced on GPU using VNG (Variable Number of Gradients) interpolation for quality, or bilinear for speed. The demosaicing happens BEFORE stacking (frames are stacked as RGB, not raw Bayer). GPU demosaic is in `webgpu_analyze_worker.js`.
 
 **Per-Frame Planet Centering (CRITICAL)**: Each frame MUST be cropped with per-frame center detection so the planet is always centered in the cropped output. The planet moves across frames due to atmospheric refraction and mount drift. Skipping per-frame detection and using a fixed reference center will cause the planet to drift across frames, ruining the stack. GPU path uses `detectCropAnalyzeBatch()` in `webgpu_analyze_worker.js`. NEVER skip this step or use a fixed center for all frames.
+
+**Deconvolution**: Richardson-Lucy, on WebGPU, in `public/webgpu_postprocessor_worker.js` (shaders + driver) behind `utils/deconvGPU.js`. It is one of the three mutually exclusive `sharpeningMethod` values in `PostProcessor.vue` (`wavelets`, `usm`, `deconv`), not a separate stage, so it runs inside the STEP 1 branch of `applyProcessingInternal`.
+
+The speed comes from the PSF being a Gaussian, which is both **separable** (the 2D convolution splits into a horizontal and a vertical 1D pass, O(2k) taps instead of O(k²)) and **symmetric** (so `P*`, the 180-degree flip the RL update needs, IS `P` and both convolutions share one kernel). The divide and the multiply are folded into the vertical passes, so an iteration costs 4 dispatches and no more. Iterations are submitted in groups of 4 rather than one command buffer, because one unbroken stretch of GPU work is what trips a driver watchdog.
+
+Things that will bite if changed carelessly:
+- `DECONV_MAX_HALF_K` (64) sizes the **workgroup tile at compile time**. Raising it past 128 with `DECONV_WG` at 128 overflows the 16KB workgroup budget. It also caps sigma at ~21, which is why the UI slider stops at 8.
+- The horizontal pass's bounds check sits AFTER `workgroupBarrier()` on purpose. Moving it before would let some threads skip the barrier, which is undefined behaviour.
+- All three entry points share ONE explicit bind group layout. With `layout: 'auto'` each pipeline would only get the bindings its entry point statically uses, and the shared bind group would be rejected by `convH`.
+- Only 4 full-size buffers exist: `work` doubles as the ratio buffer, since the ratio is consumed by the next pass before being overwritten as the next estimate. The result lands in `estimate` for an even iteration count and in `work` for an odd one.
+
+There is deliberately **no CPU fallback**. The WebGL1 version (`utils/webglDeconv.js`) and the OpenCV one (`public/deconv_channel_worker.js`) were both deleted in the port; both were too slow to leave switched on, which is why the feature sat disabled for so long. Without WebGPU the tab is hidden instead.
+
+Verify with `node scripts/deconv-verify.mjs` (needs `npm run dev` running). It drives the real shader in headless Chromium and checks a flat field comes back unchanged, alpha survives, nothing goes negative, a smooth target recovers ~99.9% of its blur, and the error falls monotonically with iterations. Note headless Chromium needs `--enable-unsafe-webgpu --use-angle=metal --enable-features=Vulkan,WebGPU` or `requestAdapter()` returns null.
 
 **OpenCV-WASM Limitation**: The `opencv-bindings` build does NOT include `cv.imencode`/`cv.imdecode`. PNG encoding uses `OffscreenCanvas.convertToBlob()` instead.
 

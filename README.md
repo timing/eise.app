@@ -13,7 +13,7 @@ The name is an ode to [Eise Eisinga](https://en.wikipedia.org/wiki/Eise_Eisinga)
 5. **Local alignment** - Alignment Points (APs) track motion across the frame using template matching
 6. **De-warping** - Displacement maps correct atmospheric wobble using inverse distance weighted interpolation
 7. **Stacking** - Quality-weighted averaging with optional 1.5x drizzle
-8. **Post-processing** - Wavelet sharpening, deconvolution, RGB alignment, rotation, crop
+8. **Post-processing** - Sharpening (wavelets, unsharp mask or Richardson-Lucy deconvolution), RGB alignment, rotation, crop
 
 All processing happens client-side using WebGPU (GPU-accelerated) or falls back to CPU via OpenCV WebAssembly.
 

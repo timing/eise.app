@@ -138,6 +138,7 @@
 					<li>
 						<h4>2. Sharpen slowly</h4>
 						<p>In Wavelets, keep Radius low (0.3 to 1 for a planet) and raise Amount from zero. When the dark sky around the planet gets grainy, you went too far.</p>
+						<p>Deconv is a third option next to Wavelets and Unsharp Mask, not an extra pass on top of them. Rather than boosting edges, it works backwards from the blur the air and the optics added. Set PSF size to roughly the blur you can see, 1 to 3 for most planetary stacks, and start at 10 iterations. Raising iterations keeps sharpening, but the noise and the bright rim around the limb grow with it. It needs WebGPU, so the tab is hidden if your browser has none.</p>
 					</li>
 					<li>
 						<h4>3. Denoise against Amount</h4>
@@ -145,7 +146,7 @@
 					</li>
 					<li>
 						<h4>4. Keep "Luminance only" on</h4>
-						<p>It sharpens brightness and leaves color alone, so you get less color speckle. It does wash the colors out a bit, so add some saturation back.</p>
+						<p>It sharpens brightness and leaves color alone, so you get less color speckle. It does wash the colors out a bit, so add some saturation back. Deconv does not have this checkbox: it solves red, green and blue separately, which is the point of it.</p>
 					</li>
 					<li>
 						<h4>5. Red and blue edges mean RGB alignment</h4>
@@ -410,6 +411,7 @@ useBreadcrumbSchema([
 .content-panel .steps li:last-child { border-bottom: none; padding-bottom: 0; }
 .content-panel .steps h4 { margin: 0 0 6px; }
 .content-panel .steps p { margin: 0; font-size: 15px; max-width: none; }
+.content-panel .steps p + p { margin-top: 8px; }
 
 /* Term/definition grid for the pipeline stages. */
 .def-grid {

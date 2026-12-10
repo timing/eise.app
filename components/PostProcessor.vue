@@ -14,10 +14,14 @@
 		<div class="controls">
 			<div class="processing-indicator" v-if="isProcessing">
 				<div class="spinner"></div>
+				<!-- Deconvolution is the one step long enough that a bare
+				     spinner leaves you wondering whether it is stuck. -->
+				<span v-if="deconvProgress > 0" class="processing-step">Deconvolving {{ Math.round(deconvProgress * 100) }}%</span>
 			</div>
 
 			<!-- Processing pipeline order (independent of the order the controls are
-			     shown in): RGB Alignment → Color Balance → Auto Stretch → Sharpening →
+			     shown in): RGB Alignment → Color Balance → Auto Stretch →
+			     Sharpening (wavelets, unsharp mask or deconvolution) →
 			     Color Adjustments → Crop → Rotation -->
 
 			<div class="panel-section color-balance-section">
@@ -61,20 +65,37 @@
 			<div class="panel-section sharpening-frame">
 				<h4 class="panel-label">Sharpening <span class="info-icon" @click="showSharpeningInfo = !showSharpeningInfo">ⓘ</span></h4>
 				<div v-if="showSharpeningInfo" class="info-text sharpening-info">
-					Luminance-only sharpening reduces color noise but may slightly desaturate the image. Increase saturation/vibrance to compensate.
+					<template v-if="sharpeningMethod === 'deconv'">
+						Richardson-Lucy deconvolution undoes the blur the atmosphere and the optics added, instead of boosting edges the way wavelets and unsharp mask do. Set the PSF size to roughly the blur radius in your image, and keep iterations low: too many will ring around bright edges and amplify noise.
+					</template>
+					<template v-else>
+						Luminance-only sharpening reduces color noise but may slightly desaturate the image. Increase saturation/vibrance to compensate.
+					</template>
 				</div>
 				<div class="seg-group sharpening-tabs">
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'wavelets' }" @click="setSharpeningMethod('wavelets')">Wavelets</button>
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'usm' }" @click="setSharpeningMethod('usm')">Unsharp Mask</button>
+					<button v-if="deconvSupported" class="seg-btn" :class="{ active: sharpeningMethod === 'deconv' }" @click="setSharpeningMethod('deconv')">Deconv</button>
 					<button class="seg-btn seg-icon" :class="{ active: sharpeningMethod === 'none' }" @click="setSharpeningMethod('none')" title="No sharpening" aria-label="No sharpening">
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M6 18 18 6" stroke-linecap="round" /></svg>
 					</button>
 				</div>
 
+				<!-- Deconvolution has no luminance-only mode: it solves each
+				     channel against its own PSF, which is the point of it. -->
 				<label v-if="sharpeningMethod === 'wavelets' || sharpeningMethod === 'usm'" class="panel-check luminance-only-option">
 					<input type="checkbox" v-model="sharpenLuminanceOnly" @change="applyProcessing" />
 					<span>Luminance only <span class="check-hint">(reduces color noise)</span></span>
 				</label>
+
+				<div class="slider-row sharpening-content" v-if="sharpeningMethod === 'deconv'">
+					<label for="deconv-radius">PSF size</label>
+					<input id="deconv-radius" type="range" min="0" max="8" step="0.1" v-model="deconvRadius" @input="applyProcessing"/>
+					<span class="panel-value">{{ deconvRadius > 0 ? deconvRadius : 'Off' }}</span>
+					<label for="deconv-iterations">Iterations</label>
+					<input id="deconv-iterations" type="range" min="1" max="50" step="1" v-model="deconvIterations" :disabled="deconvRadius <= 0" @input="applyProcessing"/>
+					<span class="panel-value">{{ deconvIterations }}</span>
+				</div>
 
 				<div class="slider-row sharpening-content" v-if="sharpeningMethod === 'usm'">
 					<label for="usm-radius">Radius</label>
@@ -451,7 +472,7 @@
 import { ref, onMounted, watch, defineProps, reactive, onUnmounted, computed, nextTick, inject, useSlots } from 'vue';
 import debounce from 'lodash/debounce';
 import { adjustGain, adjustGainMultiply, cvMatToImageData } from '@/utils/sobel.js'
-import { deconvolveWebGL, deconvolveWebGL16, disposeDeconvWebGL } from '@/utils/webglDeconv.js'
+import { deconvolveGPU, isDeconvGPUAvailable } from '@/utils/deconvGPU.js'
 import { Image16 } from '@/utils/Image16.js'
 import { estimateOversampling } from '@/utils/estimateOversampling.js'
 import { initWebGL2, processWithWebGL2, isWebGL2Available, disposeWebGL2, blurWithWebGL2 } from '@/utils/webgl2Processor.js'
@@ -609,8 +630,7 @@ async function submitRating() {
 
 // Features list - shared between main page and help popup
 const features = [
-	{ title: 'Wavelet sharpening', desc: 'Sharpening that brings out surface details. Includes denoise to reduce noise (by blurring again, weird!). Works on luminance only to avoid color noise.' },
-	{ title: 'Unsharp mask', desc: 'Another sharpening option. Sometimes works better than wavelets, sometimes worse. Try both!' },
+	{ title: 'Sharpening', desc: 'Three methods, pick one. Wavelets brings out surface detail and has denoise sitting right under it (which blurs again, weird!). Unsharp mask sometimes does better, sometimes worse, so try both. Deconvolution works backwards from the blur instead of boosting edges. The first two can run on luminance only, which avoids color noise.' },
 	{ title: 'Color adjustments', desc: 'Tweak brightness, contrast, gamma, and saturation. Vibrance is like saturation but gentler on already-colorful areas.' },
 	{ title: 'RGB alignment', desc: 'Fixes the colored fringes you get from atmospheric dispersion. Auto-detect usually works, or nudge the channels manually.' },
 	{ title: 'Auto levels', desc: 'Automatically adjusts black and white points to use the full brightness range. Great starting point before manual tweaking.' },
@@ -955,7 +975,7 @@ const POST_DEFAULTS = {
 	gain: 1, contrast: 1, gamma: 1, saturation: 1, saturationRepeats: 1, vibrance: 0,
 	autoColorBalance: false, autoStretch: false, autoStretchAmount: 100,
 	preNoiseReduction: 0, waveletsRadius: 0, waveletsAmount: 0,
-	deconvRadius: 0, deconvIterations: 0,
+	deconvRadius: 0, deconvIterations: 10,
 	usmRadius: 1.5, usmAmount: 1, usmThreshold: 0,
 	bilateralFraction: 0.5, bilateralRange: 50,
 	postNoiseReduction: 0, blueDown: 0,
@@ -1225,8 +1245,14 @@ const autoStretchAmount = ref(100);
 const preNoiseReduction = ref(0);
 const waveletsRadius = ref(0);
 const waveletsAmount = ref(0);
+// Gaussian PSF sigma in pixels. 0 switches deconvolution off entirely, which
+// is the default: it is a physical correction, not a taste setting, and a
+// wrong PSF rings.
 const deconvRadius = ref(0);
-const deconvIterations = ref(0);
+const deconvIterations = ref(10);
+const deconvProgress = ref(0);
+// No CPU fallback exists, so the control is hidden rather than shown broken.
+const deconvSupported = ref(false);
 const usmRadius = ref(1.5);
 const usmAmount = ref(1);
 const usmThreshold = ref(0);
@@ -1325,6 +1351,9 @@ let preCropRotationState = null; // Store rotation state before crop for undo
 const canUndoCrop = ref(false);
 
 onMounted(() => {
+	// Lite mode keeps the heavy GPU work off constrained devices, same as the
+	// other optional passes.
+	deconvSupported.value = isDeconvGPUAvailable() && !liteMode.value;
 	if (props.file) {
 		loadImage(props.file);
 	}
@@ -1333,7 +1362,6 @@ onMounted(() => {
 onUnmounted(() => {
 	disposeWebGL();
 	disposeWebGL2();
-	disposeDeconvWebGL();
 });
 
 watch(() => props.file, (newVal) => {
@@ -1726,6 +1754,29 @@ const applyProcessingInternal = async() => {
 			isProcessing.value = false;
 			return;
 		}
+	} else if (sharpeningMethod.value === 'deconv' && deconvSupported.value && deconvRadius.value > 0) {
+		// Deconvolution is an alternative to the two above, not a stage before
+		// them: it inverts the blur rather than boosting edges, and running it
+		// into a sharpener mostly amplifies the ringing a too-large PSF leaves.
+		try {
+			const deconvolved = await deconvolveInWorker16(
+				workingData,
+				width,
+				height,
+				parseFloat(deconvRadius.value),
+				parseInt(deconvIterations.value, 10)
+			);
+			// null means WebGPU went away since the support check. Leaving the
+			// image unsharpened beats failing the whole run.
+			if (deconvolved) workingData = deconvolved;
+		} catch (e) {
+			if (e.message === 'Deconv task superseded') {
+				isProcessing.value = false;
+				return;
+			}
+			console.warn('Deconvolution failed, continuing without it:', e.message);
+			deconvProgress.value = 0;
+		}
 	}
 
 	// STEP 2: Apply color adjustments (WebGL2 or CPU fallback)
@@ -1809,33 +1860,27 @@ const applyProcessingInternal = async() => {
 // Debounce: wait 50ms after last input before processing (prevents memory buildup)
 const applyProcessing = debounce(applyProcessingInternal, 50);
 
-// WebGL-accelerated deconvolution
+// WebGPU Richardson-Lucy deconvolution. Only one run is meaningful at a time:
+// every slider change supersedes the one before it, and the result of a stale
+// run would be applied to the wrong settings.
 let deconvTaskId = 0;
 
-async function deconvolveInWorker(imageData, psfRadius, iterations) {
+async function deconvolveInWorker16(floatData, width, height, sigma, iterations) {
 	deconvTaskId++;
 	const currentTask = deconvTaskId;
 
-	console.log(`WebGL deconvolution: PSF=${psfRadius}, iterations=${iterations}`);
-	return deconvolveWebGL(imageData, psfRadius, iterations, (progress) => {
-		// Check if superseded
-		if (deconvTaskId !== currentTask) {
-			throw new Error('Deconv task superseded');
-		}
+	const t0 = performance.now();
+	const result = await deconvolveGPU(floatData, width, height, sigma, iterations, (progress) => {
+		if (deconvTaskId === currentTask) deconvProgress.value = progress;
 	});
-}
+	// A run cannot be cancelled once it is on the GPU, so a superseded one is
+	// let finish and then dropped. Throwing matches how the sharpening workers
+	// signal the same thing to applyProcessingInternal.
+	if (deconvTaskId !== currentTask) throw new Error('Deconv task superseded');
+	deconvProgress.value = 0;
 
-async function deconvolveInWorker16(floatData, width, height, psfRadius, iterations) {
-	deconvTaskId++;
-	const currentTask = deconvTaskId;
-
-	console.log(`WebGL deconvolution 16-bit: PSF=${psfRadius}, iterations=${iterations}`);
-	return deconvolveWebGL16(floatData, width, height, psfRadius, iterations, (progress) => {
-		// Check if superseded
-		if (deconvTaskId !== currentTask) {
-			throw new Error('Deconv task superseded');
-		}
-	});
+	console.log(`[Deconv] sigma=${sigma}, ${iterations} iterations, ${width}x${height} in ${Math.round(performance.now() - t0)}ms`);
+	return result;
 }
 
 function logCopy(name, array){
@@ -3292,6 +3337,14 @@ canvas {
 	position: absolute;
 	top: 10px;
 	right: 10px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.processing-step {
+	font-size: 0.75rem;
+	color: var(--eise-muted);
+	white-space: nowrap;
 }
 .spinner {
 	width: 14px;

@@ -1929,11 +1929,13 @@ canvas {
 	background: rgba(255, 255, 255, 0.07);
 	color: #ffffff;
 }
+/* Weight deliberately left alone: the fill and the ink colour already carry
+   the selection, and bolding only the active tab reflows the row's widths
+   every time you switch. */
 .seg-btn.active,
 .seg-btn.active:hover {
 	background: var(--eise-gilt);
 	color: var(--eise-ink);
-	font-weight: 600;
 }
 
 /* Dashed file drop target. */

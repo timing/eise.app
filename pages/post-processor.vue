@@ -41,7 +41,7 @@ const isBatchMode = computed(() => batchResults?.value?.length > 0);
 useHead({
 	title: computed(() => isBatchMode.value ? 'Batch Post Processing - Eise.app' : 'Post Processing - Eise.app'),
 	meta: [
-		{ name: 'description', content: 'Post-process your stacked astrophotography images with wavelet sharpening and more.' },
+		{ name: 'description', content: 'Post-process your stacked astrophotography images with wavelet sharpening, unsharp mask, Richardson-Lucy deconvolution, RGB alignment and more. Runs in your browser.' },
 	],
 });
 </script>
