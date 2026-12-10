@@ -512,16 +512,22 @@ export function useImageReader() {
         // every platform, and at 16 B/px it drew the line at 16MP — a number
         // belonging to no actual device.
         //
-        // Do not expect this to rescue the jobs it used to refuse. Measured
-        // 2026-12-10, EVERY desktop in the failure logs reports
-        // maxStorageBufferBindingSize=128MB (the WebGPU spec default) even
-        // with maxBufferSize of 1-4GB, and the gate is min() of the two. At
-        // 24 B/px for the moments buffer plus 1.2 headroom that is a ~4.7MP
-        // ceiling on desktop and mobile alike, so the 88 desktop jobs this
-        // constant rejected at 20-24MP would have died at allocation anyway.
-        // What changes is WHERE they stop: here, with a message naming the
-        // real limit, instead of deep in analyzeBatch with "momentsPixelBuffer
-        // would be 335MB, exceeds device limit 128MB".
+        // Temper expectations about what this rescues. Every desktop that
+        // appears in our buffer-limit failures reports
+        // maxStorageBufferBindingSize=128MB even alongside maxBufferSize of
+        // 1-4GB, and the gate is min() of the two — at 24 B/px plus 1.2
+        // headroom that is a ~4.7MP ceiling. Note the sampling bias before
+        // generalising: that set contains ONLY devices that failed, and
+        // devices with roomier limits never error so never appear. We request
+        // adapterLimits.maxStorageBufferBindingSize at device creation, so a
+        // machine that supports more does get more, and for those this gate is
+        // strictly looser than the old constant. We cannot say how many such
+        // machines there are, because the constant refused those jobs before
+        // any device query ran — which is itself a reason to ship this: from
+        // here on they either proceed, or fail with their real limit recorded.
+        // What definitely changes is WHERE a doomed job stops: here, naming
+        // the real limit, instead of deep in analyzeBatch with
+        // "momentsPixelBuffer would be 335MB, exceeds device limit 128MB".
         //
         // The ceiling itself is the real problem and it is not fixable here.
         // The lever is analyze resolution: the low-res path quarters the
@@ -556,7 +562,12 @@ export function useImageReader() {
                 addLog(`Could not read GPU limits (${err.message}); falling back to the fixed size cap.`);
             }
         }
-        const deviceCannotFit = info ? info.deviceCanFit === false : null;
+        // Treat a reply WITHOUT deviceCanFit as "no answer", not as "fits".
+        // `info.deviceCanFit === false` would be false for an absent field, so
+        // a worker that predates that field — a stale cached
+        // webgpu_analyze_worker.js after a deploy, say — would silently
+        // disable this gate entirely rather than fall back to the cap.
+        const deviceCannotFit = typeof info?.deviceCanFit === 'boolean' ? !info.deviceCanFit : null;
         const lim = info ? Math.min(info.maxBufferSize ?? Infinity, info.maxBindingSize ?? Infinity) : Infinity;
         const deviceLimitMb = Number.isFinite(lim) ? Math.round(lim / 1048576) : null;
 

@@ -186,12 +186,15 @@ All in `gallery-api/scripts/`, run as
    (3.8%), backgrounded abandons, iOS tab kills, and converts silence into
    measurement. In-session recovery needs no persistence at all: the page is
    alive and the `File` is still in memory.
-2. **Raise the image-path resolution ceiling** — the finding that outranks the
-   rest of this section. Every device in the failure logs, desktop included,
-   reports `maxStorageBufferBindingSize=128MB` (the WebGPU spec default) even
-   alongside 1-4GB `maxBufferSize`. At 24 B/px for `momentsPixelBuffer` that
-   caps the image path at **~4.7MP everywhere**, so 12MP phone photos and all
-   DSLR output fail. The low-res analyze path quarters that buffer and moves
+2. **Raise the image-path resolution ceiling.** Every device that appears in
+   our buffer-limit failures, desktop included, reports
+   `maxStorageBufferBindingSize=128MB` even alongside 1-4GB `maxBufferSize`. At
+   24 B/px for `momentsPixelBuffer` that is a **~4.7MP ceiling**, which 12MP
+   phone photos and all DSLR output exceed. Mind the sampling bias: only
+   devices that FAILED appear there, and we have no adapter-limit telemetry for
+   healthy ones (`gpu_condition` fires on problems only). Shipping
+   `maxStorageBufferBindingSize` on `stack_start` would settle how common the
+   128MB ceiling actually is, and is a few lines. The low-res analyze path quarters that buffer and moves
    the ceiling to ~21MP; it defaults to off (`useProcessingState.js:86`).
    Turning it on, or tiling the moments reduction, is worth more than every
    gate fix combined.
