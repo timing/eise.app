@@ -348,6 +348,9 @@ export function useAviReader() {
         const boundsPromises = [];
         const detectedCenters = []; // Collect center positions for stable reference
         const detectedSizes = []; // Collect sizes to calculate median for outlier detection
+        // Byte range of every croppable sample, so one of them can be re-read for
+        // the preview below without redoing the frame-offset maths.
+        const croppableSamples = []; // { index, size, offset, byteLength }
 
         const headerForWorker = {
             width: aviHeader.width,
@@ -411,6 +414,7 @@ export function useAviReader() {
                         detectedCenters.push({ x: result.bounds.centerX, y: result.bounds.centerY });
                         // Collect sizes for median calculation (outlier detection)
                         detectedSizes.push(result.bounds.size);
+                        croppableSamples.push({ index: i, size: result.bounds.size, offset: frameDataStart, byteLength: actualFrameSize });
                     }
                     emit('update-loading', { progress: ((idx + 1) / sampleIndices.length) * 100, current: idx + 1, total: sampleIndices.length });
                 })
@@ -427,11 +431,23 @@ export function useAviReader() {
 
         await Promise.all(boundsPromises);
 
+        // Every exit below goes through this so the "Sharpest Frame" panel fills
+        // the moment crop detection ends, crop or no crop. Without it this reader
+        // showed nothing until analysis frame 10 - every other reader publishes a
+        // preview here. Awaited rather than fire-and-forget: all detect-bounds
+        // jobs have settled by now, so the worker it borrows is idle, whereas the
+        // analysis loop that starts next keeps numWorkers*3 jobs in flight and
+        // processFrameWithWorker resolves on whichever message arrives first.
+        const withPreview = async (region) => {
+            await publishSampleFramePreview(file, aviHeader, croppableSamples, region, surfaceMode);
+            return region;
+        };
+
         // Only need 50% of frames to be croppable (was 80%, but too strict for videos where planet moves near edges)
         const cropThreshold = sampleIndices.length * 0.5;
         if (canCropCount < cropThreshold) {
             addLog(`Only ${canCropCount}/${sampleIndices.length} frames can be cropped. Skipping auto-crop.`);
-            return null;
+            return await withPreview(null);
         }
 
         // Calculate median size (more robust than max which can be skewed by moons/noise)
@@ -453,12 +469,67 @@ export function useAviReader() {
         // stacking alignment handle centering. (Surface mode returns before this.)
         if (desiredSize >= maxAllowedSize) {
             addLog(`Skipping crop: desired ${desiredSize}px exceeds frame ${maxAllowedSize}px. Stacking alignment will handle centering.`);
-            return null;
+            return await withPreview(null);
         }
 
         addLog(`Detected crop size: ${desiredSize}x${desiredSize}, median object size: ${medianSize}, margin: ${cropMarginPercent}% (${canCropCount}/${sampleIndices.length} frames croppable)`);
 
-        return { size: desiredSize, referenceCenter: { x: medianX, y: medianY }, medianObjectSize: medianSize };
+        return await withPreview({ size: desiredSize, referenceCenter: { x: medianX, y: medianY }, medianObjectSize: medianSize });
+    }
+
+    /**
+     * Publish the first "Sharpest Frame" preview, straight after crop detection.
+     *
+     * The BGR/uncompressed path detects bounds with the 'detect-bounds' worker
+     * message, which returns bounds only - no pixels, no sharpness - and the
+     * frame buffer it was handed is transferred away, so there is nothing to
+     * reuse. One sample frame is therefore run through the normal analysis
+     * message instead, which costs a single extra frame and yields a blob that
+     * already has the crop applied.
+     *
+     * The sample picked is the one whose detected object size is the median of
+     * all croppable samples: representative, and guaranteed to survive the crop.
+     * Its real sharpness comes back with the result, so the panel's
+     * "only update if sharper" rule still does the right thing once the analysis
+     * loop starts publishing.
+     */
+    async function publishSampleFramePreview(file, aviHeader, croppableSamples, cropRegion, surfaceMode = false) {
+        if (cancelled || !croppableSamples || croppableSamples.length === 0) return;
+        try {
+            const sorted = [...croppableSamples].sort((a, b) => a.size - b.size);
+            const pick = sorted[Math.floor(sorted.length / 2)];
+            const worker = unifiedAnalyzeWorkers[0];
+            if (!worker) return;
+
+            const frameBuffer = await file.slice(pick.offset, pick.offset + pick.byteLength).arrayBuffer();
+            const result = await processFrameWithWorker(worker, {
+                type: cropRegion ? 'analyze-cropped' : 'avi',
+                frameBuffer,
+                aviHeader: { ...aviHeader },
+                header: {
+                    width: aviHeader.width,
+                    height: aviHeader.height,
+                    fourCC: aviHeader.fourCC,
+                    bpp: aviHeader.bpp
+                },
+                bayerChoice: aviHeader.bayerChoice,
+                cropRegion,
+                capturePreCrop: false,
+                index: pick.index,
+                surfaceMode
+            }, [frameBuffer]);
+
+            if (!result || result.skipped || !result.pngBlob) return;
+            emit('best-frame-updated', {
+                index: pick.index,
+                sharpness: result.sharpness || 0,
+                width: result.width,
+                height: result.height,
+                blob: result.pngBlob
+            });
+        } catch (e) {
+            console.warn('[AviReader] Crop-detection preview failed:', e);
+        }
     }
 
     // Robust AVI header parser
@@ -1162,6 +1233,9 @@ export function useAviReader() {
         let canCropCount = 0;
         const detectedCenters = [];
         const detectedSizes = [];
+        // Sharpest sample seen so far, kept so the preview below can reuse pixels
+        // that are already decoded instead of re-reading a frame.
+        let bestSample = null; // { data, index, sharpness, bounds }
 
         for (let batchStart = 0; batchStart < sampleIndices.length; batchStart += BATCH_SIZE) {
             const batchEnd = Math.min(batchStart + BATCH_SIZE, sampleIndices.length);
@@ -1184,7 +1258,9 @@ export function useAviReader() {
                 const frameIdx = sampleIndices[batchIndices[j]];
                 try {
                     const rgba = await decodeJpegToRgba(new Uint8Array(jpegBuffers[j]), width, height);
-                    batch.push({ data: rgba.data, index: frameIdx });
+                    // Carry the decoded dimensions so the preview below crops
+                    // against the real frame, not the header's idea of it.
+                    batch.push({ data: rgba.data, index: frameIdx, width: rgba.width, height: rgba.height });
                 } catch (e) {
                     console.warn(`Failed to decode MJPEG frame ${frameIdx}:`, e);
                 }
@@ -1194,7 +1270,8 @@ export function useAviReader() {
 
             const results = await analyzeRgbaBatchGpu(batch, width, height);
 
-            for (const result of results) {
+            for (let j = 0; j < results.length; j++) {
+                const result = results[j];
                 const boundsSize = result.bounds
                     ? (result.bounds.size || Math.max(result.bounds.width, result.bounds.height))
                     : 0;
@@ -1202,6 +1279,20 @@ export function useAviReader() {
                     canCropCount++;
                     detectedCenters.push({ x: result.bounds.centroidX, y: result.bounds.centroidY });
                     detectedSizes.push(boundsSize);
+                    const sharpness = result.sharpness || 0;
+                    if (!bestSample || sharpness > bestSample.sharpness) {
+                        // analyzeRgbaBatchGpu structured-clones its input, so the
+                        // decoded RGBA is still ours; copy it because `batch` goes
+                        // out of scope with the next iteration.
+                        bestSample = {
+                            data: new Uint8ClampedArray(batch[j].data),
+                            index: batch[j].index,
+                            width: batch[j].width || width,
+                            height: batch[j].height || height,
+                            sharpness,
+                            bounds: result.bounds
+                        };
+                    }
                 }
             }
 
@@ -1212,10 +1303,18 @@ export function useAviReader() {
             });
         }
 
+        // Same intent as the BGR path: fill the "Sharpest Frame" panel the moment
+        // crop detection ends. Here the pixels are already decoded, so this needs
+        // no worker and stays fire-and-forget.
+        const withPreview = (region) => {
+            publishMjpegSamplePreview(bestSample, region);
+            return region;
+        };
+
         const cropThreshold = sampleIndices.length * 0.5;
         if (canCropCount < cropThreshold) {
             addLog(`Only ${canCropCount}/${sampleIndices.length} frames can be cropped. Skipping auto-crop.`);
-            return null;
+            return withPreview(null);
         }
 
         const sortedSizes = [...detectedSizes].sort((a, b) => a - b);
@@ -1234,12 +1333,55 @@ export function useAviReader() {
         // stacking alignment handle centering. (Surface mode returns before this.)
         if (desiredSize >= maxAllowedSize) {
             addLog(`Skipping crop: desired ${desiredSize}px exceeds frame ${maxAllowedSize}px. Stacking alignment will handle centering.`);
-            return null;
+            return withPreview(null);
         }
 
         addLog(`Detected crop size: ${desiredSize}x${desiredSize}, median object size: ${Math.round(medianSize)}, margin: ${cropMarginPercent}%`);
 
-        return { size: desiredSize, referenceCenter: { x: medianX, y: medianY }, medianObjectSize: medianSize };
+        return withPreview({ size: desiredSize, referenceCenter: { x: medianX, y: medianY }, medianObjectSize: medianSize });
+    }
+
+    /**
+     * Fire-and-forget: turn the sharpest crop-detection sample into the first
+     * "Sharpest Frame" preview, cropped the same way the analysis pass will crop
+     * it so the panel does not jump size a few frames later.
+     */
+    function publishMjpegSamplePreview(bestSample, cropRegion) {
+        if (cancelled || !bestSample?.data) return;
+        (async () => {
+            try {
+                let data = bestSample.data;
+                let w = bestSample.width;
+                let h = bestSample.height;
+                if (cropRegion?.size) {
+                    const size = cropRegion.size;
+                    const cx = bestSample.bounds.centroidX;
+                    const cy = bestSample.bounds.centroidY;
+                    const startX = Math.max(0, Math.min(w - size, Math.floor(cx - size / 2)));
+                    const startY = Math.max(0, Math.min(h - size, Math.floor(cy - size / 2)));
+                    const cropped = new Uint8ClampedArray(size * size * 4);
+                    for (let y = 0; y < size; y++) {
+                        const srcOff = ((startY + y) * w + startX) * 4;
+                        cropped.set(data.subarray(srcOff, srcOff + size * 4), y * size * 4);
+                    }
+                    data = cropped; w = size; h = size;
+                }
+                const canvas = new OffscreenCanvas(w, h);
+                canvas.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+                const blob = await canvas.convertToBlob({ type: 'image/png' });
+                emit('best-frame-updated', {
+                    index: bestSample.index,
+                    sharpness: bestSample.sharpness,
+                    width: w,
+                    height: h,
+                    centerX: bestSample.bounds.centroidX,
+                    centerY: bestSample.bounds.centroidY,
+                    blob
+                });
+            } catch (e) {
+                console.warn('[AviReader] MJPEG crop-detection preview failed:', e);
+            }
+        })();
     }
 
     // Note: readRawBayerAviFile removed (~400 lines) - now handled by useDebayerReader.
