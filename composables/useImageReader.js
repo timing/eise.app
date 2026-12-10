@@ -177,15 +177,18 @@ export function useImageReader() {
         return { data: uint8Data, width: decoded.width, height: decoded.height };
     }
 
-    // Ask the worker how many frames fit in one analyzeBatch at these dimensions.
-    async function getMaxBatchSize(width, height, bitDepth = 8) {
+    // Ask the worker how many frames fit in one analyzeBatch at these
+    // dimensions. The full reply carries deviceCanFit / maxBufferSize /
+    // maxBindingSize, which the too-large gate needs; getMaxBatchSize keeps
+    // returning just the number for the batching callers.
+    async function getMaxBatchInfo(width, height, bitDepth = 8) {
         return new Promise((resolve, reject) => {
             let timeout;
             const handler = (e) => {
                 if (e.data?.type !== 'max-batch-size') return;
                 clearTimeout(timeout);
                 gpuWorker.removeEventListener('message', handler);
-                resolve(e.data.maxBatch);
+                resolve(e.data);
             };
             gpuWorker.addEventListener('message', handler);
             gpuWorker.postMessage({ type: 'get-max-batch-size', width, height, bitDepth });
@@ -194,6 +197,10 @@ export function useImageReader() {
                 reject(new Error('GPU worker did not respond to get-max-batch-size'));
             }, 15000);
         });
+    }
+
+    async function getMaxBatchSize(width, height, bitDepth = 8) {
+        return (await getMaxBatchInfo(width, height, bitDepth)).maxBatch;
     }
 
     async function getMaxBatchCached(width, height, bitDepth = 8) {
@@ -490,19 +497,111 @@ export function useImageReader() {
         firstHeight = Math.min(...knownDims.map(d => d.height));
 
         // Guard against photos so large that even a single-frame batch would
-        // exceed the GPU buffer cap (mobile is usually 256MB per buffer).
-        // Above this size the analyze pipeline silently drops every frame and
-        // the stacker fails with "no valid frames" — surface a real error.
-        const MAX_FRAME_BYTES = 256 * 1024 * 1024; // 256MB Float32 RGBA
+        // exceed the GPU buffer cap. Above that size the analyze pipeline
+        // silently drops every frame and the stacker fails with "no valid
+        // frames" — surface a real error instead.
+        //
+        // Mobile keeps the fixed ceiling AND gains the capability check: the
+        // cap is a product choice (a 24MP sequence is a bad experience on a
+        // phone even where the GPU could allocate it), the capability check is
+        // the correctness half the cap never provided.
+        //
+        // Desktop asks the device too. The 256MB constant was introduced
+        // (591c89c, Aug 2026) with the comment "mobile is usually 256MB per
+        // buffer", so it was always a phone heuristic that happened to gate
+        // every platform, and at 16 B/px it drew the line at 16MP — a number
+        // belonging to no actual device.
+        //
+        // Do not expect this to rescue the jobs it used to refuse. Measured
+        // 2026-12-10, EVERY desktop in the failure logs reports
+        // maxStorageBufferBindingSize=128MB (the WebGPU spec default) even
+        // with maxBufferSize of 1-4GB, and the gate is min() of the two. At
+        // 24 B/px for the moments buffer plus 1.2 headroom that is a ~4.7MP
+        // ceiling on desktop and mobile alike, so the 88 desktop jobs this
+        // constant rejected at 20-24MP would have died at allocation anyway.
+        // What changes is WHERE they stop: here, with a message naming the
+        // real limit, instead of deep in analyzeBatch with "momentsPixelBuffer
+        // would be 335MB, exceeds device limit 128MB".
+        //
+        // The ceiling itself is the real problem and it is not fixable here.
+        // The lever is analyze resolution: the low-res path quarters the
+        // moments buffer, which moves the ceiling from ~4.7MP to ~21MP and
+        // would cover phone photos and most DSLR output. It defaults to off.
+        // useDebayerReader's assertGpuCanFitFrame asks the same question this
+        // now asks.
+        const MAX_FRAME_BYTES_MOBILE = 256 * 1024 * 1024; // 256MB Float32 RGBA
         const frameBytesEst = firstWidth * firstHeight * 16;
-        if (frameBytesEst > MAX_FRAME_BYTES) {
+        const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+        // Ask the device on BOTH platforms. gpuWorker is guaranteed live here:
+        // readImageFiles returns early when initializeGpuWorker() fails. Images
+        // are always 8-bit on this path.
+        //
+        // NOT consulted when low-res crop-detect is on. get-max-batch-size sizes
+        // every buffer off the FULL source dims (calcPerFrameBufferBytes), but
+        // analyzeBatch halves the dims when that flag is set, so the moments and
+        // bounds buffers are a QUARTER of what the query assumes. Trusting
+        // deviceCanFit there would refuse frames that go on to fit comfortably,
+        // and it would do it to exactly the people who enabled the setting to
+        // make big frames work on a small GPU. The flag defaults to false, so
+        // this is the uncommon path; the real fix is to teach
+        // get-max-batch-size about the flag, which would also stop
+        // getMaxBatchCached under-sizing batches for the same reason.
+        const lowResAnalyze = getLowResCropDetect() && firstWidth >= 64 && firstHeight >= 64;
+        let info = null;
+        if (!lowResAnalyze) {
+            try {
+                info = await getMaxBatchInfo(firstWidth, firstHeight, 8);
+            } catch (err) {
+                addLog(`Could not read GPU limits (${err.message}); falling back to the fixed size cap.`);
+            }
+        }
+        const deviceCannotFit = info ? info.deviceCanFit === false : null;
+        const lim = info ? Math.min(info.maxBufferSize ?? Infinity, info.maxBindingSize ?? Infinity) : Infinity;
+        const deviceLimitMb = Number.isFinite(lim) ? Math.round(lim / 1048576) : null;
+
+        // Mobile refuses on EITHER condition, desktop only on capability.
+        //
+        // The product cap alone was too lenient: at 16 B/px a 12.6MP photo
+        // estimates 201MB and slips under 256MB, but the analyze pass needs
+        // 24 B/px of moments buffer against the 128MB
+        // maxStorageBufferBindingSize phones commonly report. Over 21 days 26
+        // mobile image jobs got through this gate and died at allocation with
+        // a raw "momentsPixelBuffer would be 330MB, exceeds device limit
+        // 128MB" instead of an actionable message.
+        //
+        // Scope, so nobody expects more of this gate than it gives: it sizes
+        // the ANALYZE buffers only, because that is what get-max-batch-size
+        // reports. The larger cluster over the same window was 50 mobile jobs
+        // dying on `stacking.frameBuffer` in webgpu_stacking.js, which scales
+        // with crop size and drizzle rather than source dimensions and blows
+        // up long after this point. That needs its own check once the crop
+        // size is known.
+        //
+        // Keeping the cap on top of the capability check is deliberate: it is a
+        // product decision about what is worth doing on a phone, so a device
+        // that COULD technically fit a 24MP sequence still gets pointed at the
+        // desktop app.
+        let frameTooLarge;
+        if (deviceCannotFit === null) {
+            frameTooLarge = frameBytesEst > MAX_FRAME_BYTES_MOBILE;   // query failed: old behaviour
+        } else if (isMobile) {
+            frameTooLarge = deviceCannotFit || frameBytesEst > MAX_FRAME_BYTES_MOBILE;
+        } else {
+            frameTooLarge = deviceCannotFit;
+        }
+
+        if (frameTooLarge) {
             const mp = (firstWidth * firstHeight / 1e6).toFixed(1);
-            const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
             if (isMobile) {
                 // Mobile browsers hit the GPU-buffer cap first, and "downscale
                 // your photos" is a lame ask for someone shooting on a modern
                 // phone — direct them at the desktop site / app instead.
-                const msg = `Your photos are ${firstWidth}×${firstHeight} (${mp}MP), too large for a mobile browser. Open eise.app on a laptop or desktop for photos this size.`;
+                // When the hardware is what actually blocked it, say so with
+                // the measured number, matching useDebayerReader's wording.
+                const msg = deviceCannotFit && deviceLimitMb
+                    ? `Your photos are ${firstWidth}×${firstHeight} (${mp}MP), too large for this mobile GPU (${deviceLimitMb}MB per buffer). Open eise.app on a laptop or desktop for photos this size.`
+                    : `Your photos are ${firstWidth}×${firstHeight} (${mp}MP), too large for a mobile browser. Open eise.app on a laptop or desktop for photos this size.`;
                 addLog(msg);
                 emit('upload-error', {
                     message: msg,
@@ -523,9 +622,26 @@ export function useImageReader() {
                     ]
                 });
             } else {
-                const msg = `Frames are too large: ${firstWidth}×${firstHeight} (${mp}MP). Downscale below ~4000×4000 and try again.`;
+                // Quote the measured limit, as the debayer path does: "too
+                // large" without a number gives the user nothing to aim at.
+                const msg = deviceLimitMb
+                    ? `Frames are ${firstWidth}×${firstHeight} (${mp}MP) — a single frame's analysis buffer exceeds this GPU's ${deviceLimitMb}MB per-buffer limit. Downscale, or use the desktop app.`
+                    : `Frames are too large: ${firstWidth}×${firstHeight} (${mp}MP). Downscale below ~4000×4000 and try again.`;
                 addLog(msg);
-                emit('upload-error', msg);
+                emit('upload-error', {
+                    message: msg,
+                    alternatives: [
+                        {
+                            label: 'Download the Eise desktop app',
+                            description: 'The Mac, Windows and Linux builds are not bound by the browser GPU buffer limits.',
+                            url: '/download/'
+                        },
+                        {
+                            label: 'Downscale before stacking',
+                            description: `Resize below ~4000×4000 (currently ${firstWidth}×${firstHeight}).`
+                        }
+                    ]
+                });
             }
             emit('stop-loading');
             return;
