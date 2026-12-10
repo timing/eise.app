@@ -651,7 +651,6 @@ function saveSettings() {
 			showApChecker: showApCheckerValue.value,
 			apSpacingScale: apSpacingScale.value,
 			pixfrac: pixfrac.value,
-			drizzleMethod: drizzleMethod.value,
 			processingBackend: processingBackend.value,
 			lowResCropDetect: lowResCropDetectValue.value,
 			alwaysShowColorPicker: alwaysShowColorPickerValue.value
@@ -1516,7 +1515,7 @@ function handleBatchClear() {
 // Unsupported RAW camera formats
 async function processFiles(files, options = {}) {
 	const { skipBatchChoice = false } = options;
-	const { startNewStackJob, setTrackingContext, setStackingMode } = useProcessingState();
+	const { startNewStackJob, setTrackingContext, setStackingMode, mergeStackSettings } = useProcessingState();
 
 	setStackingMode(qualityMode.value === 'continuous' ? 'continuous' : 'single');
 
@@ -1531,6 +1530,17 @@ async function processFiles(files, options = {}) {
 	const primaryFile = videoFiles[0] || rawFiles[0] || imageFiles[0];
 	if (primaryFile) {
 		startNewStackJob(primaryFile.name);
+		// What the user asked for, recorded separately from what ran.
+		// recordStackOutcome() stores drizzle_scale/pixfrac as the pipeline
+		// executed them, and lite mode pins the scale to 1.0 regardless of this
+		// setting — so a phone that chose pixfrac drizzle was being written down
+		// as plain 1x, in the exported PNG and the gallery row alike. Must come
+		// after startNewStackJob, which clears stackSettings for the new job.
+		mergeStackSettings({
+			drizzle_requested: drizzleMethod.value,
+			pixfrac_requested: drizzleMethod.value === 'drizzle' ? pixfrac.value : 1,
+			lite_mode: !!liteMode.value,
+		});
 		// The sample clip skips onFilesSelected, so set the card's file here too.
 		setSourceFile(primaryFile);
 		// Only the debayer lane has a Bayer pattern to report, and it only
