@@ -86,9 +86,24 @@ useHead({
 						name: 'Eise.app',
 						url: 'https://eise.app/',
 						logo: 'https://eise.app/favicon.png',
+						foundingDate: '2023',
 						description: 'Free browser-based planetary image stacking tool for astrophotography.',
 						sameAs: [
 							'https://github.com/timing/eise.app',
+						],
+						founder: { '@id': 'https://eise.app/#maker' },
+					},
+					{
+						// A named maker is the entity signal; the visible byline in the
+						// footer and the card on /about/ are what corroborate it.
+						'@type': 'Person',
+						'@id': 'https://eise.app/#maker',
+						name: 'Tijmen',
+						alternateName: 'timing',
+						url: 'https://eise.app/about/',
+						sameAs: [
+							'https://github.com/timing',
+							'https://buymeacoffee.com/timing',
 						],
 					},
 					{
@@ -102,6 +117,7 @@ useHead({
 						offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
 						description: 'Browser-based planetary image stacking tool. Turn videos of planets, the Moon, and the Sun into sharp images using WebGPU-accelerated processing.',
 						publisher: { '@id': 'https://eise.app/#organization' },
+						author: { '@id': 'https://eise.app/#maker' },
 					},
 				],
 			}),

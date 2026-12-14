@@ -10,12 +10,27 @@
 				using lucky imaging. All algorithms run in your browser, and nothing is uploaded.
 			</p>
 
+			<!-- Who is behind this. Above the fold on purpose: the origin story is the
+			     one thing on this page nobody else could have written. -->
+			<div class="inset-card maker-card">
+				<p class="maker-name">Built by Tijmen (<a href="https://github.com/timing" target="_blank" rel="noopener">@timing</a>)</p>
+				<p>
+					I started Eise.app in 2023 because I couldn't get any stacking software to run on an ARM Mac.
+					AutoStakkert4! didn't work in Wine, PSS had dependency issues, and Lynkeos crashed
+					continuously. So I wrote a planetary image stacker that runs in the browser instead.
+				</p>
+				<p class="maker-links">
+					<a href="https://github.com/timing/eise.app" target="_blank" rel="noopener">GitHub</a>
+					<a href="https://github.com/timing/eise.app/issues" target="_blank" rel="noopener">Report a bug</a>
+					<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener">Buy me a coffee</a>
+				</p>
+			</div>
+
 			<section class="page-section">
 				<p class="eyebrow">The name</p>
 				<h3>An ode to a Frisian planetarium builder</h3>
 				<p>
 					The name is an ode to <a href="https://en.wikipedia.org/wiki/Eise_Eisinga" target="_blank">Eise Eisinga</a>, a Frisian (NL) amateur astronomer who built a planetarium in his living room.
-					The project started from frustrations getting existing software running on ARM-based Macs - AutoStakkert4! didn't work in Wine, PSS had dependency issues, Lynkeos crashed continuously.
 				</p>
 				<p>
 					The stacking pipeline includes automatic frame ranking, per-frame cropping and centering, local alignment with de-warping,
@@ -508,5 +523,22 @@ useHead({
 
 .lightbox-close:hover {
 	opacity: 1;
+}
+
+/* Maker card: who built this, directly under the lead. */
+.maker-card {
+	margin-top: 26px;
+}
+.maker-name {
+	margin: 0 0 10px;
+	color: var(--eise-bright);
+	font-weight: 600;
+}
+.maker-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 18px;
+	margin: 14px 0 0;
+	font-size: 14px;
 }
 </style>

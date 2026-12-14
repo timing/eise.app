@@ -121,9 +121,10 @@
 				<div class="site-footer-bottom">
 					<p class="site-footer-copy">
 						Eise.app - Free browser-based planetary image stacker.
-						Named after <a href="https://en.wikipedia.org/wiki/Eise_Eisinga" target="_blank" rel="noopener">Eise Eisinga</a>.
+						Named after <a href="https://en.wikipedia.org/wiki/Eise_Eisinga" target="_blank" rel="noopener">Eise Eisinga</a>,
+						built by Tijmen (<a href="https://github.com/timing" target="_blank" rel="noopener">@timing</a>).
 					</p>
-					<span v-if="buildDate" class="site-footer-release">Latest release: {{ buildDate }}</span>
+					<a v-if="buildDate" class="site-footer-release" href="https://github.com/timing/eise.app/releases" target="_blank" rel="noopener">Latest release: {{ buildDate }}</a>
 				</div>
 			</div>
 		</footer>
@@ -532,6 +533,11 @@ watch(() => route.path, () => {
 	font-size: 12px;
 	letter-spacing: 0.02em;
 	color: var(--eise-muted);
+	text-decoration: none;
+}
+.site-footer-release:hover {
+	color: var(--eise-link);
+	text-decoration: underline;
 }
 
 @media (max-width: 700px) {

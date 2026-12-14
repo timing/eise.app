@@ -220,7 +220,7 @@
 			</div>
 			<div class="ds-variants">
 				<strong>Classes:</strong> .error-message<br>
-				<strong>Colors:</strong> bg: #ffcccc, text: #D9534F
+				<strong>Colors:</strong> tinted #e58a8a on the panel (bg 9%, border 28%), text #e58a8a
 			</div>
 		</div>
 
@@ -238,7 +238,7 @@
 			</div>
 			<div class="ds-variants">
 				<strong>Classes:</strong> .cancelled-message, .lite-mode-warning, .skipped-info<br>
-				<strong>Colors:</strong> bg: #fff3cd, text: #856404, border: #ffc107
+				<strong>Colors:</strong> tinted --eise-gilt (bg 8%, border 30%), text --eise-gilt-lt
 			</div>
 		</div>
 
@@ -884,58 +884,79 @@ useHead({
 
 /* Messages */
 .error-message {
-	background-color: #ffcccc;
-	color: #D9534F;
-	padding: 15px;
-	border-radius: 5px;
+	background: rgba(229, 138, 138, 0.09);
+	border: 1px solid rgba(229, 138, 138, 0.28);
+	border-radius: 10px;
+	padding: 16px 18px;
 	width: 100%;
+	color: var(--eise-body);
 }
 
-.error-message p {
-	margin: 0 0 8px 0;
+.error-message > p:first-child {
+	margin: 0;
+	color: #e58a8a;
+	font-weight: 600;
 }
 
 .error-message .feedback-prompt {
 	font-weight: normal;
-	font-size: 0.9em;
+	font-size: 13px;
+	line-height: 1.5;
+	margin: 10px 0 0;
+	color: var(--eise-muted);
+}
+
+.error-message .feedback-prompt a {
+	color: var(--eise-link);
 }
 
 .error-message .reload-button {
-	margin-top: 12px;
+	margin-top: 14px;
 	padding: 8px 16px;
-	background-color: #D9534F;
-	color: white;
-	border: none;
-	border-radius: 4px;
+	background: rgba(229, 138, 138, 0.14);
+	color: #e58a8a;
+	border: 1px solid rgba(229, 138, 138, 0.35);
+	border-radius: 8px;
+	font-size: 13px;
 	cursor: pointer;
 }
 
 .cancelled-message {
-	background-color: #fff3cd;
-	color: #856404;
-	padding: 15px;
-	border-radius: 5px;
+	background: rgba(217, 169, 74, 0.08);
+	border: 1px solid rgba(217, 169, 74, 0.3);
+	border-radius: 10px;
+	padding: 16px 18px;
 	width: 100%;
 	text-align: left;
-	font-weight: bold;
+	color: var(--eise-body);
 }
 
-.cancelled-message p {
-	margin: 0 0 8px 0;
+.cancelled-message > p:first-child {
+	margin: 0;
+	color: var(--eise-gilt-lt);
+	font-weight: 600;
 }
 
 .cancelled-message .feedback-prompt {
 	font-weight: normal;
-	font-size: 0.9em;
+	font-size: 13px;
+	line-height: 1.5;
+	margin: 10px 0 0;
+	color: var(--eise-muted);
+}
+
+.cancelled-message .feedback-prompt a {
+	color: var(--eise-link);
 }
 
 .cancelled-message .reload-button {
-	margin-top: 12px;
+	margin-top: 14px;
 	padding: 8px 16px;
-	background-color: #856404;
-	color: white;
-	border: none;
-	border-radius: 4px;
+	background: rgba(217, 169, 74, 0.14);
+	color: var(--eise-gilt-lt);
+	border: 1px solid rgba(217, 169, 74, 0.35);
+	border-radius: 8px;
+	font-size: 13px;
 	cursor: pointer;
 }
 

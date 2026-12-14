@@ -29,9 +29,12 @@
 			</div>
 
 			<div v-if="uploadError" class="error-message panel-inset">
-				<p>Error: {{ uploadError }}</p>
+				<p>{{ uploadError }}</p>
 				<p class="feedback-prompt">
-					Something went wrong? <a href="https://github.com/timing/eise.app/issues" @click="openErrorFeedback">Let me know what happened</a> so I can fix it.
+					Something went wrong. Please
+					<a href="https://github.com/timing/eise.app/issues" @click="openErrorFeedback">reach out</a>
+					if you keep running into this issue. It could be there is an easy fix, but otherwise
+					I could ask you to send (a part) of your data.
 				</p>
 			</div>
 
@@ -39,7 +42,8 @@
 			<div v-if="showCancelledMessage" class="cancelled-message panel-inset">
 				<p>Processing cancelled.</p>
 				<p class="feedback-prompt">
-					Was something not working? <a href="https://github.com/timing/eise.app/issues" @click="openCancelFeedback">Let me know</a> so I can improve things.
+					<a href="https://github.com/timing/eise.app/issues" @click="openCancelFeedback">Let me know</a>
+					if you found it too slow, or you saw an issue right away. I want this to work!
 				</p>
 				<button class="reload-button" @click="reloadPage">Start over</button>
 			</div>
@@ -825,51 +829,64 @@ async function processImageFrames(files) {
 		color: var(--eise-muted);
 	}
 	.error-message {
-		background-color: #ffcccc;
-		color: #D9534F;
-		padding: 10px;
+		background: rgba(229, 138, 138, 0.09);
+		border: 1px solid rgba(229, 138, 138, 0.28);
+		border-radius: 10px;
+		padding: 16px 18px;
 		margin-top: 10px;
-		border-radius: 5px;
-		font-weight: bold;
+		color: var(--eise-body);
+	}
+	.error-message > p:first-child {
+		margin: 0;
+		color: #e58a8a;
+		font-weight: 600;
 	}
 	.error-message .feedback-prompt {
 		font-weight: normal;
-		font-size: 0.9em;
-		margin-top: 8px;
+		font-size: 13px;
+		line-height: 1.5;
+		margin: 10px 0 0;
+		color: var(--eise-muted);
 	}
 	.error-message .feedback-prompt a {
-		color: #D9534F;
-		text-decoration: underline;
+		color: var(--eise-link);
 	}
 	.cancelled-message {
-		background-color: #fff3cd;
-		color: #856404;
-		padding: 10px;
+		background: rgba(217, 169, 74, 0.08);
+		border: 1px solid rgba(217, 169, 74, 0.3);
+		border-radius: 10px;
+		padding: 16px 18px;
 		margin-top: 10px;
-		border-radius: 5px;
+		color: var(--eise-body);
 		text-align: left;
-		font-weight: bold;
+	}
+	.cancelled-message > p:first-child {
+		margin: 0;
+		color: var(--eise-gilt-lt);
+		font-weight: 600;
 	}
 	.cancelled-message .feedback-prompt {
 		font-weight: normal;
-		font-size: 0.9em;
-		margin-top: 8px;
+		font-size: 13px;
+		line-height: 1.5;
+		margin: 10px 0 0;
+		color: var(--eise-muted);
 	}
 	.cancelled-message .feedback-prompt a {
-		color: #856404;
-		text-decoration: underline;
+		color: var(--eise-link);
 	}
 	.cancelled-message .reload-button {
-		margin-top: 12px;
-		padding: 8px 20px;
-		background: #856404;
-		color: white;
-		border: none;
-		border-radius: 4px;
+		margin-top: 14px;
+		padding: 8px 16px;
+		background: rgba(217, 169, 74, 0.14);
+		color: var(--eise-gilt-lt);
+		border: 1px solid rgba(217, 169, 74, 0.35);
+		border-radius: 8px;
+		font-size: 13px;
 		cursor: pointer;
 	}
 	.cancelled-message .reload-button:hover {
-		background: #6d5203;
+		background: rgba(217, 169, 74, 0.22);
 	}
 	.skipped-info {
 		background-color: #fff3cd;

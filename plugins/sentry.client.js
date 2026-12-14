@@ -83,7 +83,14 @@ export default defineNuxtPlugin(async (nuxtApp) => {
             messagePlaceholder: 'What went wrong? Or any suggestions?',
             successMessageText: 'Thank you for your feedback!',
             showBranding: false,
-            isEmailRequired: true,
+            // Optional on purpose: this form is reached from the error and
+            // cancel prompts, where a required email costs more reports than
+            // the reply address is worth. The label and placeholder carry the
+            // ask instead. Sentry only appends "(required)" when a field is
+            // required, so an optional field needs its own wording.
+            isEmailRequired: false,
+            emailLabel: 'Email (optional)',
+            emailPlaceholder: 'Add it if you want a reply',
             onFormOpen: attachFeedbackContext,
         }));
     }
