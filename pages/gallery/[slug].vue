@@ -155,10 +155,27 @@ const responses = new Map();
 async function loadImage(slug) {
 	if (responses.has(slug)) return responses.get(slug);
 	try {
-		const res = await $fetch(`${API_BASE}/submissions/${encodeURIComponent(slug)}`);
+		// The site is fully static, so the only server-side run of this page is
+		// `nuxt generate`. A lookup that fails there does not merely show a
+		// visitor the not-found panel: it bakes that panel, and the `noindex`
+		// below it, into a 200 page that sits live until the next deploy. Nine
+		// image pages went into Search Console as "Excluded by 'noindex' tag"
+		// that way. So the build gets real retries and a long timeout, where a
+		// browser gets one quick try and a graceful miss.
+		//
+		// $fetch retries network errors and 5xx/429 but not a 404, which is what
+		// a genuinely unapproved slug returns, so a deleted image still fails
+		// fast rather than stalling the build for four attempts.
+		const res = await $fetch(`${API_BASE}/submissions/${encodeURIComponent(slug)}`,
+			import.meta.server ? { retry: 3, retryDelay: 1000, timeout: 20000 } : {});
 		responses.set(slug, res);
 		return res;
-	} catch {
+	} catch (err) {
+		// Build time: say so and stop. Nitro records the route as failed and
+		// writes no HTML, which reconcile-sitemap.mjs then drops from the
+		// sitemap. A missing page is a 404 that the next build repairs; a
+		// shipped noindex page is a page Google is told to forget.
+		if (import.meta.server) throw new Error(`gallery lookup failed for "${slug}": ${err}`);
 		return null;
 	}
 }

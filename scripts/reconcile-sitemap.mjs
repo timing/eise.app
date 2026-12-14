@@ -75,6 +75,38 @@ const entries = blocks.map((block) => ({
 	route: (block.match(/<loc>([^<]+)<\/loc>/)?.[1] || '').replace(BASE_URL, ''),
 }));
 
+const galleryDir = path.join(distDir, 'gallery');
+
+// A gallery page whose API lookup came back empty at prerender time renders the
+// not-found panel and declares `noindex`, at a perfectly healthy 200. That is
+// how nine image pages landed in Search Console as "Excluded by 'noindex' tag",
+// crawled on 2026-12-08 with pageFetchState SUCCESSFUL; Google even collapsed
+// several of them onto one canonical, since every such page has the same body.
+//
+// pages/gallery/[slug].vue now throws rather than render that panel during the
+// build, so Nitro should write no file at all. This is the second line: delete
+// any that reach dist anyway, which demotes the page to a 404 the next build
+// repairs, instead of a live page telling Google to forget it.
+//
+// Matched on the title, not on "noindex": a local or preview build sets
+// `noindex, nofollow` sitewide, and that is correct there.
+const NOT_FOUND_TITLE = '<title>Image not found';
+const removed = [];
+for (const dir of await fs.readdir(galleryDir, { withFileTypes: true }).catch(() => [])) {
+	if (!dir.isDirectory()) continue;
+	const file = htmlPathFor(`/gallery/${dir.name}/`);
+	const html = await fs.readFile(file, 'utf8').catch(() => null);
+	if (html === null || !html.includes(NOT_FOUND_TITLE)) continue;
+	await fs.rm(path.dirname(file), { recursive: true, force: true });
+	removed.push(`/gallery/${dir.name}/`);
+}
+if (removed.length) {
+	console.warn(`\nWARNING: removing ${removed.length} gallery page(s) that prerendered as "Image not found".`);
+	console.warn('These ship a 200 with noindex, which takes the image out of Google until a');
+	console.warn('later build puts it back. Check the gallery API was reachable during the build.');
+	for (const route of removed) console.warn(`  ${route}`);
+}
+
 const kept = [];
 const dropped = [];
 for (const entry of entries) {
@@ -83,7 +115,6 @@ for (const entry of entries) {
 }
 
 // Gallery pages in dist that no sitemap entry covers.
-const galleryDir = path.join(distDir, 'gallery');
 const slugDirs = await fs.readdir(galleryDir, { withFileTypes: true }).catch(() => []);
 const listed = new Set(kept.map((e) => e.route));
 const added = [];
@@ -112,6 +143,7 @@ for (const route of galleryRoutes) {
 
 if (!dropped.length && !added.length) {
 	console.log(`sitemap.xml agrees with dist: ${kept.length} URLs, all prerendered.`);
+	if (removed.length) console.log(`(${removed.length} not-found page(s) removed above were not listed in it.)`);
 	process.exit(0);
 }
 
