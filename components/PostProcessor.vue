@@ -240,18 +240,11 @@
 						<button class="btn-primary btn-publish" @click="openPublishModal('toolbar')" title="Publish to Eise Gallery">
 							✨ Publish
 						</button>
-						<!-- Split button: the body exports this image, the chevron opens
-						     the set-wide options a parent contributed. -->
-						<div class="export-split kebab-menu">
-							<button class="btn-primary btn-export" @click="openExportPopup">
-								⬇ Export
-								<span v-if="hasExportMenu" class="export-chevron" title="More export options" @click.stop="showExportMenu = !showExportMenu">▾</span>
-							</button>
-							<div v-if="showExportMenu" class="kebab-backdrop" @click="showExportMenu = false"></div>
-							<div v-if="showExportMenu" class="kebab-dropdown export-dropdown" @click="showExportMenu = false">
-								<slot name="export-menu"></slot>
-							</div>
-						</div>
+						<!-- One button, one modal. Set-wide exports used to hang off a
+						     chevron here; they are tabs inside the Export popup now. -->
+						<button class="btn-primary btn-export" @click="openExportPopup">
+							⬇ Export
+						</button>
 						<div class="kebab-menu">
 							<button class="kebab-btn" @click="showKebabMenu = !showKebabMenu" title="More options">
 								⋮
@@ -276,132 +269,165 @@
 			<div class="modal-head">
 				<div class="modal-head-text">
 					<h3>Export</h3>
-					<p class="popup-intro">
-						Save your image to your computer. Choose 16-bit for maximum precision (best for further editing in other apps) or 8-bit for a smaller file that displays anywhere.
-					</p>
+					<p class="popup-intro">{{ exportIntro }}</p>
 				</div>
 				<button class="popup-close-x" aria-label="Close" @click="showExportPopup = false">
 					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
 				</button>
 			</div>
 
+			<!-- Only a set that can actually become a video gets tabs. A single
+			     image, or a set with no encoder, keeps the plain one-pane modal. -->
+			<div v-if="$slots['export-video-media']" class="export-tabs" role="tablist">
+				<button type="button" class="export-tab" role="tab" :aria-selected="exportTab === 'images'"
+					:class="{ active: exportTab === 'images' }" @click="setExportTab('images')">
+					Separate images
+				</button>
+				<button type="button" class="export-tab" role="tab" :aria-selected="exportTab === 'video'"
+					:class="{ active: exportTab === 'video' }" @click="setExportTab('video')">
+					Rotation video
+				</button>
+			</div>
+
 			<div class="modal-grid">
 				<div class="modal-media">
-					<!-- The whole image while you pick a filename, swapped for the
-					     1:1 crop pair once you open the size panel: that comparison
-					     is the only reason to look closely at pixels here. -->
-					<div v-if="!sizeOpen" class="export-preview-frame">
-						<canvas ref="exportPreviewCanvas"></canvas>
-					</div>
+					<!-- The video tab brings its own preview: the set playing as it
+					     will be encoded, which is the only thing worth looking at
+					     while deciding to export it. -->
+					<slot v-if="exportTab === 'video'" name="export-video-media"></slot>
 					<template v-else>
-						<div class="resize-preview">
-							<div class="preview-cell">
-								<div class="preview-label">Original (100%)</div>
-								<div class="preview-canvas-box">
-									<canvas ref="previewOriginalCanvas" @mousedown="onPreviewMouseDown('left', $event)"></canvas>
-								</div>
-							</div>
-							<div class="preview-cell">
-								<div class="preview-label">Output (<span class="preview-label-pct">{{ exportResizePercent }}%</span>)</div>
-								<div class="preview-canvas-box">
-									<canvas ref="previewResizedCanvas" @mousedown="onPreviewMouseDown('right', $event)"></canvas>
-								</div>
-							</div>
+						<!-- The whole image while you pick a filename, swapped for the
+						     1:1 crop pair once you open the size panel: that comparison
+						     is the only reason to look closely at pixels here. -->
+						<div v-if="!sizeOpen" class="export-preview-frame">
+							<canvas ref="exportPreviewCanvas"></canvas>
 						</div>
-						<p class="preview-hint">Drag either preview to pan.</p>
+						<template v-else>
+							<div class="resize-preview">
+								<div class="preview-cell">
+									<div class="preview-label">Original (100%)</div>
+									<div class="preview-canvas-box">
+										<canvas ref="previewOriginalCanvas" @mousedown="onPreviewMouseDown('left', $event)"></canvas>
+									</div>
+								</div>
+								<div class="preview-cell">
+									<div class="preview-label">Output (<span class="preview-label-pct">{{ exportResizePercent }}%</span>)</div>
+									<div class="preview-canvas-box">
+										<canvas ref="previewResizedCanvas" @mousedown="onPreviewMouseDown('right', $event)"></canvas>
+									</div>
+								</div>
+							</div>
+							<p class="preview-hint">Drag either preview to pan.</p>
+						</template>
 					</template>
 				</div>
 
 				<div class="modal-controls">
-					<label class="field">
-						<span class="field-label">Filename</span>
-						<!-- No extension chip here, unlike the mockup. Each export appends
-						     its own suffix to this base name (_processed.png,
-						     _processed_16bit.png, _unprocessed.png, _cropped.ser,
-						     _comparison.mp4), so a fixed ".png" would misname four of the
-						     five and claim the SER and video exports were PNGs. -->
-						<span class="filename-input">
-							<input type="text" v-model="exportFilename" @keydown.enter="downloadCanvasAsPNG" />
-						</span>
-					</label>
+					<slot v-if="exportTab === 'video'" name="export-video-controls"></slot>
+					<template v-else>
+						<!-- A set exports by its own filenames, at full size, so the
+						     controls for exporting the one image on screen only earn
+						     their space when there is no set behind them. -->
+						<template v-if="!$slots['export-batch']">
+							<label class="field">
+								<span class="field-label">Filename</span>
+								<!-- No extension chip here, unlike the mockup. Each export appends
+								     its own suffix to this base name (_processed.png,
+								     _processed_16bit.png, _unprocessed.png, _cropped.ser,
+								     _comparison.mp4), so a fixed ".png" would misname four of the
+								     five and claim the SER and video exports were PNGs. -->
+								<span class="filename-input">
+									<input type="text" v-model="exportFilename" @keydown.enter="downloadCanvasAsPNG" />
+								</span>
+							</label>
 
-					<div class="field">
-						<div class="field-row">
-							<span class="field-label">Output size</span>
-							<span class="size-value">{{ exportResizePercent }}%</span>
-							<button type="button" class="size-toggle" @click="sizeOpen = !sizeOpen">
-								{{ sizeOpen ? 'Done' : 'Optimize size for sharpness' }}
-							</button>
-						</div>
-						<div v-if="sizeOpen" class="size-panel">
-							<p v-if="exportResizeSuggestion" class="size-hint">
-								For optimal sharpness (limb ~{{ exportResizeSuggestion.edgeWidth.toFixed(1) }} px)
-							</p>
-							<div class="size-controls">
-								<div class="preset-group">
-									<button v-for="p in sizePresets" :key="p.label" type="button"
-										class="preset-btn" :class="{ active: exportResizePercent === p.pct }"
-										@click="exportResizePercent = p.pct">
-										<span class="preset-pct">{{ p.pct }}%</span>
-										<span class="preset-label">{{ p.label }}</span>
+							<div class="field">
+								<div class="field-row">
+									<span class="field-label">Output size</span>
+									<span class="size-value">{{ exportResizePercent }}%</span>
+									<button type="button" class="size-toggle" @click="sizeOpen = !sizeOpen">
+										{{ sizeOpen ? 'Done' : 'Optimize size for sharpness' }}
 									</button>
 								</div>
-								<span class="custom-size">
-									<input type="number" min="10" max="100" step="5" aria-label="Custom output size"
-										v-model.number="exportResizePercent" />
-									<span class="custom-size-unit">%</span>
-								</span>
+								<div v-if="sizeOpen" class="size-panel">
+									<p v-if="exportResizeSuggestion" class="size-hint">
+										For optimal sharpness (limb ~{{ exportResizeSuggestion.edgeWidth.toFixed(1) }} px)
+									</p>
+									<div class="size-controls">
+										<div class="preset-group">
+											<button v-for="p in sizePresets" :key="p.label" type="button"
+												class="preset-btn" :class="{ active: exportResizePercent === p.pct }"
+												@click="exportResizePercent = p.pct">
+												<span class="preset-pct">{{ p.pct }}%</span>
+												<span class="preset-label">{{ p.label }}</span>
+											</button>
+										</div>
+										<span class="custom-size">
+											<input type="number" min="10" max="100" step="5" aria-label="Custom output size"
+												v-model.number="exportResizePercent" />
+											<span class="custom-size-unit">%</span>
+										</span>
+									</div>
+								</div>
 							</div>
-						</div>
-					</div>
 
-					<div class="field">
-						<div class="field-row">
-							<span class="field-label">Export</span>
-							<button type="button" class="help-toggle" :class="{ active: exportHelp }"
-								aria-label="About export options" @click="exportHelp = !exportHelp">
-								<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg>
-							</button>
-						</div>
-						<div v-if="exportHelp" class="export-help">
-							<p><strong>PNG 16-bit:</strong> Maximum precision, with all your Post Processor adjustments. Best for further editing in other apps.</p>
-							<p><strong>PNG 8-bit:</strong> Smaller file with your adjustments applied. Displays anywhere.</p>
-							<p><strong>PNG 16-bit unprocessed:</strong> The plain stack result, without any sharpening or color adjustments.</p>
-						</div>
-						<div class="export-buttons">
-							<button class="export-option" @click="downloadUnprocessedPNG">
-								<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
-								PNG 16-bit unprocessed
-							</button>
-							<button class="export-option" :class="{ primary: !sharpenedImage16 }" @click="downloadCanvasAsPNG">
-								<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
-								PNG 8-bit
-							</button>
-							<button v-if="sharpenedImage16" class="export-option primary" @click="download16BitProcessedPNG">
-								<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
-								PNG 16-bit
-							</button>
-							<button v-if="props.croppedSerData" class="export-option" @click="downloadCroppedSer">
-								<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
-								Cropped SER ({{ props.croppedSerData.cropSize }}x{{ props.croppedSerData.cropSize }})
-							</button>
-						</div>
-						<p class="share-note">
-							If you share this image, a mention of Eise.app is appreciated.
-							Happy with the quality? Please consider
-							<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener">buying me a coffee</a>.
-						</p>
-					</div>
+							<div class="field">
+								<div class="field-row">
+									<span class="field-label">Export</span>
+									<button type="button" class="help-toggle" :class="{ active: exportHelp }"
+										aria-label="About export options" @click="exportHelp = !exportHelp">
+										<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg>
+									</button>
+								</div>
+								<div v-if="exportHelp" class="export-help">
+									<p><strong>PNG 16-bit:</strong> Maximum precision, with all your Post Processor adjustments. Best for further editing in other apps.</p>
+									<p><strong>PNG 8-bit:</strong> Smaller file with your adjustments applied. Displays anywhere.</p>
+									<p><strong>PNG 16-bit unprocessed:</strong> The plain stack result, without any sharpening or color adjustments.</p>
+								</div>
+								<div class="export-buttons">
+									<button class="export-option" @click="downloadUnprocessedPNG">
+										<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+										PNG 16-bit unprocessed
+									</button>
+									<button class="export-option" :class="{ primary: !sharpenedImage16 }" @click="downloadCanvasAsPNG">
+										<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+										PNG 8-bit
+									</button>
+									<button v-if="sharpenedImage16" class="export-option primary" @click="download16BitProcessedPNG">
+										<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+										PNG 16-bit
+									</button>
+									<button v-if="props.croppedSerData" class="export-option" @click="downloadCroppedSer">
+										<svg class="dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+										Cropped SER ({{ props.croppedSerData.cropSize }}x{{ props.croppedSerData.cropSize }})
+									</button>
+								</div>
+							</div>
+						</template>
 
-					<div class="publish-section">
-						<span class="publish-section-text">
-							Proud of your result? Publish it to the <strong>Eise Gallery</strong> for others to see.
-						</span>
-						<button class="btn-publish" @click="openPublishModal('export_popup')">
-							<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /></svg>
-							Publish
-						</button>
-					</div>
+						<!-- Whatever holds the set contributes its own exports here: all
+						     stacks at once, and the folder they land in. -->
+						<slot name="export-batch"></slot>
+
+						<div class="publish-section">
+							<span class="publish-section-text">
+								Proud of your result? Publish it to the <strong>Eise Gallery</strong> for others to see.
+							</span>
+							<button class="btn-publish" @click="openPublishModal('export_popup')">
+								<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /></svg>
+								Publish
+							</button>
+						</div>
+					</template>
+
+					<!-- Outside both branches on purpose: the credit line and the
+					     donation ask belong to every way out of this modal, not just
+					     to the PNG buttons they used to sit under. -->
+					<p class="share-note">
+						If you share this, a mention of Eise.app is appreciated.
+						Happy with the quality? Please consider
+						<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener">buying me a coffee</a>.
+					</p>
 				</div>
 			</div>
 		</div>
@@ -558,12 +584,28 @@ const sizePresets = computed(() => {
 });
 const showKebabMenu = ref(false);
 const showHelpPopup = ref(false);
-// Set-wide export options (export all, choose a folder) come from whoever holds
-// the set — BatchPostProcessor. Without that slot the Export button is a plain
-// button rather than a split one, so a single image shows no empty chevron.
+// Set-wide exports (every stack at once, a video of the set) come from whoever
+// holds the set, which is BatchPostProcessor. A single image fills none of
+// these slots and gets the plain one-pane modal it always had.
 const slots = useSlots();
-const showExportMenu = ref(false);
-const hasExportMenu = computed(() => !!slots['export-menu']);
+const exportTab = ref('images');
+const exportIntro = computed(() => {
+	if (exportTab.value === 'video') {
+		return 'Turn the whole set into a short looping MP4. The frames play in order and then back again, so a rotating planet reads as one continuous turn.';
+	}
+	if (slots['export-batch']) {
+		return 'Save every stack in the set as a 16-bit PNG. Pick a folder to write them into, or let them download one after another.';
+	}
+	return 'Save your image to your computer. Choose 16-bit for maximum precision (best for further editing in other apps) or 8-bit for a smaller file that displays anywhere.';
+});
+
+// Each tab owns the media column, so the image preview unmounts on the way out
+// and comes back with an unsized backing store. Redraw it on the way in.
+function setExportTab(tab) {
+	if (exportTab.value === tab) return;
+	exportTab.value = tab;
+	if (tab === 'images') nextTick(() => (sizeOpen.value ? renderResizePreview() : renderExportPreview()));
+}
 
 // Publish flow state
 const showPublishModal = ref(false);
@@ -758,8 +800,10 @@ function openExportPopup() {
 	exportFilename.value = inputFilename.value || 'eise_app';
 	didExport.value = false;
 	showExportPopup.value = true;
-	// Both panels start closed on every open, so the modal looks the same each
-	// time rather than reopening in whatever state the last export left behind.
+	// Both panels start closed on every open, and the first tab is always the
+	// one selected, so the modal looks the same each time rather than reopening
+	// in whatever state the last export left behind.
+	exportTab.value = 'images';
 	sizeOpen.value = false;
 	exportHelp.value = false;
 	computeResizeSuggestion();
@@ -1042,6 +1086,21 @@ function collectPostSettings() {
 }
 
 /**
+ * A stable key for the panel's current adjustments. Whoever holds a set of
+ * stacks keeps processed copies of them, and this is what tells those copies
+ * apart from the ones the panel would produce now.
+ *
+ * Geometry is deliberately left out. Crop, rotation and RGB alignment belong to
+ * the image on screen rather than to the set, they are baked into the pixels
+ * when applied rather than re-run per frame, and they reset as you step through
+ * the set. Including them would mark every stack stale on every move.
+ */
+function postSettingsSignature() {
+	const { cropped, rotated, rotation, rgbAligned, redShift, blueShift, ...adjustments } = collectPostSettings();
+	return JSON.stringify(adjustments);
+}
+
+/**
  * The text + EXIF to stamp on an outgoing PNG.
  * @param {{ postApplied?: boolean }} opts  pass postApplied:false for the
  *        unprocessed export, which deliberately ships the pixels as they were
@@ -1269,11 +1328,13 @@ defineExpose({
 			return {
 				float32Data: sharpenedImage16.data,
 				width: sharpenedImage16.width,
-				height: sharpenedImage16.height
+				height: sharpenedImage16.height,
+				settings: postSettingsSignature()
 			};
 		}
 		return null;
 	},
+	getSettingsSignature: () => postSettingsSignature(),
 	isProcessing,
 	// Wait for processing to complete (returns Promise)
 	waitForProcessing: () => {
@@ -1845,12 +1906,15 @@ const applyProcessingInternal = async() => {
 		ctx.stroke();
 	}
 
-	// Emit processed data for batch export
+	// Emit processed data for batch export. The signature rides along so a
+	// holder of many stacks can tell which of its copies predate the settings
+	// that are on screen now.
 	if (sharpenedImage16) {
 		emit('processed', {
 			float32Data: sharpenedImage16.data,
 			width: sharpenedImage16.width,
-			height: sharpenedImage16.height
+			height: sharpenedImage16.height,
+			settings: postSettingsSignature()
 		});
 	}
 
@@ -3089,26 +3153,6 @@ canvas {
 .toolbar-actions .btn-export:hover {
 	background: #f3d290;
 }
-/* Chevron half of the split button: a hit area inside the button, divided from
-   the label by a hairline in the button's own ink rather than a second border. */
-.export-chevron {
-	display: flex;
-	align-items: center;
-	align-self: stretch;
-	margin: -8px -15px -8px 6px;
-	padding: 0 9px;
-	border-left: 1px solid rgba(17, 50, 63, 0.25);
-	border-radius: 0 7px 7px 0;
-	font-size: 11px;
-}
-.export-chevron:hover {
-	background: rgba(17, 50, 63, 0.12);
-}
-/* Wider than the kebab default: these entries carry a second explanatory line. */
-.export-dropdown {
-	min-width: 230px;
-}
-
 /* Kebab menu */
 .kebab-menu {
 	position: relative;
@@ -3460,6 +3504,41 @@ canvas {
 	color: var(--eise-muted-2);
 	text-wrap: pretty;
 }
+/* Tabs for a set: the two shapes an export of many stacks can take. They sit
+   under the header rather than inside the controls column because switching
+   swaps both columns, not just the buttons. */
+.export-tabs {
+	display: flex;
+	gap: 4px;
+	margin: 16px 24px 0;
+	padding: 4px;
+	border-radius: 10px;
+	background: rgba(255, 255, 255, 0.05);
+	border: 1px solid var(--eise-panel-line);
+}
+.export-tab {
+	flex: 1 1 0;
+	height: 34px;
+	padding: 0 14px;
+	border: none;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--eise-muted-2);
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color 0.15s, color 0.15s;
+}
+.export-tab:hover:not(.active) {
+	background: rgba(255, 255, 255, 0.07);
+	color: var(--eise-bright);
+}
+.export-tab.active {
+	background: rgba(255, 255, 255, 0.12);
+	color: var(--eise-bright);
+}
+
 .modal-grid {
 	display: grid;
 	grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);

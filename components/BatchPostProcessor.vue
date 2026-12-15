@@ -1,8 +1,8 @@
 <template>
 <div class="batch-post-processor">
 	<!-- Everything this component contributes now lives in the post processor's
-	     toolbar and canvas (the #nav, #status and #export-menu slots below), so
-	     there is no bar of its own above the canvas any more. -->
+	     toolbar, canvas and export modal (the #nav, #status and #export-* slots
+	     below), so there is no bar of its own above the canvas any more. -->
 
 	<!-- Main post processor wrapper (grows to fill space) -->
 	<div class="post-processor-wrapper">
@@ -34,16 +34,14 @@
 						</button>
 					</div>
 					<!-- Aligns the stacks you step through with those arrows, so it
-					     belongs beside them. Continuous runs already share one
-					     reference frame, so there is nothing to align. -->
-					<button
-						v-if="!isContinuousMode"
-						class="align-btn"
-						@click="alignAllStacks"
-						:disabled="isAligning || results.length < 2"
-					>
-						{{ isAligning ? 'Aligning…' : 'Align Stacks' }}
-					</button>
+					     belongs beside them. The export modal carries the same
+					     button, on the same state, for whoever meets it there
+					     first. -->
+					<span v-if="canAlign" class="align-wrap" :title="alignTitle">
+						<button class="align-btn" @click="alignAllStacks" :disabled="alignDisabled">
+							{{ alignLabel }}
+						</button>
+					</span>
 				</div>
 			</template>
 
@@ -54,30 +52,100 @@
 				<span v-if="exportStatus" class="export-status">{{ exportStatus }}</span>
 			</template>
 
-			<!-- Hangs off the Export button's chevron: the whole-set options,
-			     next to the single-image export they belong with. -->
-			<template #export-menu>
-				<button class="export-menu-item" @click="exportAll('processed')" :disabled="isProcessingAll || isExporting">
-					Export all processed (PNG)
-					<small>{{ results.length }} stacks with current adjustments</small>
-				</button>
-				<button class="export-menu-item" @click="exportAll('unprocessed')" :disabled="isExporting">
-					Export all unprocessed (PNG)
-					<small>{{ results.length }} stacks as stacked</small>
-				</button>
-				<button
-					v-if="videoEncodingSupported && !isContinuousMode"
-					class="export-menu-item"
-					@click="exportVideo"
-					:disabled="isEncodingVideo || isProcessingAll || results.length < 2"
-				>
-					Export video (MP4)
-				</button>
-				<div class="export-menu-sep"></div>
-				<button class="export-menu-item" @click="selectExportDirectory">
-					{{ exportDirHandle ? '✓ ' : '' }}Select export folder…
-					<small v-if="exportDirName">{{ exportDirName }}</small>
-				</button>
+			<!-- Separate images tab of the Export modal: the whole set, under the
+			     single-image exports it belongs with. -->
+			<template #export-batch>
+				<div v-if="canAlign" class="batch-field">
+					<span class="batch-label">Alignment</span>
+					<span class="batch-align" :title="alignTitle">
+						<button class="batch-btn" @click="alignAllStacks" :disabled="alignDisabled">
+							{{ alignLabel }}
+						</button>
+					</span>
+					<p class="batch-note">{{ alignNote }}</p>
+				</div>
+
+				<div class="batch-field">
+					<span class="batch-label">All {{ results.length }} stacks</span>
+					<div class="batch-destination">
+						<button v-if="supportsDirectoryPicker" class="batch-btn batch-folder-btn" @click="selectExportDirectory">
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 3 17z" /></svg>
+							{{ exportDirHandle ? 'Change folder' : 'Choose folder' }}
+						</button>
+						<span class="batch-destination-text">
+							<template v-if="exportDirName">Saving into <strong>{{ exportDirName }}</strong></template>
+							<template v-else-if="supportsDirectoryPicker">No folder picked yet, so {{ results.length }} files download one by one.</template>
+							<template v-else>{{ results.length }} files download one by one. This browser cannot save straight into a folder.</template>
+						</span>
+					</div>
+					<div class="batch-buttons">
+						<button class="batch-btn primary" @click="exportAll('processed')" :disabled="isProcessingAll || isExporting">
+							<svg class="batch-dl" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+							Export all processed
+						</button>
+						<button class="batch-btn" @click="exportAll('unprocessed')" :disabled="isExporting">
+							<svg class="batch-dl" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+							Export all unprocessed
+						</button>
+					</div>
+					<p class="batch-note">
+						Processed exports carry your current adjustments, so any stack you have not opened yet is processed first and that takes a moment each. Unprocessed exports are the stacks straight out of stacking, in 16-bit PNG.
+					</p>
+					<p v-if="exportStatus" class="batch-progress">{{ exportStatus }}</p>
+				</div>
+			</template>
+
+			<!-- Rotation video tab. Its presence is what gives the Export modal
+			     tabs at all, so it is bound to whether a video is really possible:
+			     an encoder, more than one stack, and a set that is not one
+			     continuous run of the same frames. -->
+			<template v-if="canExportVideo" #export-video-media>
+				<div class="video-preview-frame">
+					<canvas ref="videoPreviewCanvas"></canvas>
+					<span v-if="!videoPreviewReady" class="video-preview-note">Preparing preview…</span>
+				</div>
+				<p class="video-preview-hint">
+					{{ videoFrameCount }} frames, {{ videoDurationLabel }} per loop. {{ videoPreviewCoverage }}
+				</p>
+			</template>
+
+			<template v-if="canExportVideo" #export-video-controls>
+				<div class="batch-field">
+					<span class="batch-label">Frame rate</span>
+					<div class="batch-presets">
+						<button v-for="fps in videoFpsPresets" :key="fps" type="button"
+							class="batch-preset" :class="{ active: videoFps === fps }" @click="videoFps = fps">
+							{{ fps }} fps
+						</button>
+					</div>
+				</div>
+
+				<label class="batch-check">
+					<input type="checkbox" v-model="videoPingPong" />
+					<span class="batch-check-text">
+						Play back and forth
+						<small>Runs the set forwards then backwards so the loop never jumps.</small>
+					</span>
+				</label>
+
+				<div v-if="canAlign" class="batch-field">
+					<span class="batch-label">Alignment</span>
+					<span class="batch-align" :title="alignTitle">
+						<button class="batch-btn" @click="alignAllStacks" :disabled="alignDisabled">
+							{{ alignLabel }}
+						</button>
+					</span>
+					<p class="batch-note">{{ alignNote }}</p>
+				</div>
+
+				<div class="batch-field">
+					<span class="batch-label">Video</span>
+					<button class="batch-btn primary" @click="exportVideo" :disabled="isEncodingVideo || isProcessingAll">
+						<svg class="batch-dl" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16" /></svg>
+						Export video (MP4)
+					</button>
+					<p v-if="exportStatus" class="batch-progress">{{ exportStatus }}</p>
+				</div>
 			</template>
 		</PostProcessor>
 	</div>
@@ -136,7 +204,41 @@ const alignedResults = ref(null); // Store aligned versions
 const processedResults = ref({}); // Store post-processed versions keyed by result id
 const exportDirHandle = ref(null); // File System Access API directory handle
 const exportDirName = ref(null);
+const supportsDirectoryPicker = ref(false);
 const postProcessorRef = ref(null);
+
+// Rotation video tab. The slots that carry it are bound to this, and their
+// presence is what gives the export modal its tabs, so a set that cannot
+// become a video shows no video tab at all rather than a dead button.
+const canExportVideo = computed(() =>
+	videoEncodingSupported.value && !isContinuousMode.value && props.results.length >= 2
+);
+// Aligning is a set-wide export concern now, so it lives in the export modal
+// next to the things it changes rather than in the toolbar. A continuous run
+// already shares one reference frame, and alignment runs once: after that the
+// button is a statement of fact rather than an action.
+const canAlign = computed(() => !isContinuousMode.value && props.results.length >= 2);
+const isAligned = computed(() => !!alignedResults.value);
+const alignDisabled = computed(() => isAligning.value || isAligned.value);
+const alignLabel = computed(() => {
+	if (isAligning.value) return 'Aligning…';
+	return isAligned.value ? 'Stacks aligned' : 'Align Stacks';
+});
+const alignTitle = computed(() =>
+	isAligned.value ? 'The stacks are already aligned on the same reference frame' : 'Line every stack up on the same reference frame'
+);
+const alignNote = computed(() =>
+	isAligned.value
+		? 'Every stack sits on the same reference frame, so the set holds still.'
+		: 'Lines every stack up on the same reference frame, so the set does not wobble from one to the next.'
+);
+
+const videoFpsPresets = [8, 12, 24];
+const videoFps = ref(12);
+const videoPingPong = ref(true);
+// Matches encodeFramesToMP4's defaults: half a second parked on each end so a
+// loop has a readable start and finish.
+const VIDEO_HOLD_FRAMES = 6;
 
 // Current result (use aligned if available)
 const currentResult = computed(() => {
@@ -173,6 +275,17 @@ const currentDimensions = computed(() => {
 	return { width: result.width, height: result.height };
 });
 
+// The adjustments the post processor last produced a frame with. Every stack
+// kept in processedResults carries the signature it was made under, so a copy
+// made before the panel changed can be told apart from a current one. Without
+// this, changing a slider and exporting again would ship the set as it looked
+// before the change for every stack but the one on screen.
+const liveSettings = ref(null);
+function isCurrent(result) {
+	const stored = processedResults.value[result.id];
+	return !!stored?.float32Data && stored.settings === liveSettings.value;
+}
+
 // Save current processed data to processedResults (waits for processing to complete)
 async function saveCurrentProcessedData() {
 	// Wait for any in-progress processing to complete
@@ -185,6 +298,7 @@ async function saveCurrentProcessedData() {
 		const processed = postProcessorRef.value.getProcessedData();
 		if (processed?.float32Data) {
 			processedResults.value[result.id] = processed;
+			liveSettings.value = processed.settings ?? liveSettings.value;
 			console.log(`[Batch] Saved processed data for ${result.name}`);
 		}
 	}
@@ -214,6 +328,9 @@ async function nextImage() {
 
 // Handle processed data from PostProcessor
 function onProcessed(data) {
+	// The image on screen is re-processed on every change, so its signature is
+	// the live one by definition.
+	liveSettings.value = data.settings ?? null;
 	const result = props.results[currentIndex.value];
 	if (result?.id) {
 		processedResults.value[result.id] = data;
@@ -235,8 +352,10 @@ async function processAllImages(onProgress = null) {
 		for (let i = 0; i < props.results.length; i++) {
 			const result = props.results[i];
 
-			// Skip if already processed
-			if (processedResults.value[result.id]?.float32Data) {
+			// Skip only what was processed under the settings now on screen.
+			// A copy made before the last slider move has to be redone, or the
+			// set goes out with one stack adjusted and the rest as they were.
+			if (isCurrent(result)) {
 				console.log(`[Batch] Skipping ${result.name} (already processed)`);
 				continue;
 			}
@@ -468,10 +587,10 @@ async function exportVideo() {
 
 		// Encode to MP4
 		const videoBlob = await encodeFramesToMP4(frames, {
-			fps: 12,
-			pingPong: true,
-			holdFirstFrame: 6,
-			holdLastFrame: 6,
+			fps: videoFps.value,
+			pingPong: videoPingPong.value,
+			holdFirstFrame: VIDEO_HOLD_FRAMES,
+			holdLastFrame: VIDEO_HOLD_FRAMES,
 			onProgress: (current, total, message) => {
 				videoProgress.value = message;
 			}
@@ -528,11 +647,20 @@ async function alignAllStacks() {
 		// Store aligned results
 		alignedResults.value = aligned;
 
+		// Every processed version was derived from an unaligned stack, so keeping
+		// them would pin the set back where it was: the export and the preview
+		// both prefer processed data over aligned data. Drop them and let them be
+		// built again from the aligned stacks.
+		processedResults.value = {};
+
 		console.log('[Alignment] Complete!');
 	} catch (err) {
 		console.error('[Alignment] Failed:', err);
 	} finally {
 		isAligning.value = false;
+		// Only while the loop is on screen: anywhere else this would run a long
+		// pass nobody asked for.
+		if (videoPreviewCanvas.value) processAllForPreview();
 	}
 }
 
@@ -547,12 +675,227 @@ function handleKeydown(e) {
 
 onMounted(async () => {
 	window.addEventListener('keydown', handleKeydown);
+	supportsDirectoryPicker.value = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 	// Check if video encoding is supported
 	videoEncodingSupported.value = await isVideoEncodingSupported();
 });
 
 onUnmounted(() => {
 	window.removeEventListener('keydown', handleKeydown);
+	stopVideoPreview();
+});
+
+// ---------------------------------------------------------------------------
+// Rotation video preview
+//
+// The modal's media column plays the set the way the encoder will lay it out,
+// which is the only thing worth looking at while deciding whether to export it.
+// It picks each frame the same way exportVideo() does: the post-processed
+// version when there is one, then the aligned stack, then the raw stack. A
+// stack nobody has opened has no processed version yet, so the preview says how
+// many frames are showing adjustments and offers to fill in the rest; running
+// that is the same pass the export runs anyway.
+//
+// Frames are decoded down to PREVIEW_MAX_DIM. Full-size bitmaps for a whole set
+// would hold a second copy of every stack in GPU memory for a preview that is
+// never larger than half a modal.
+// ---------------------------------------------------------------------------
+const PREVIEW_MAX_DIM = 960;
+const videoPreviewCanvas = ref(null);
+const videoPreviewReady = ref(false);
+// Seeded from the set so the duration line reads correctly before the frames
+// have finished decoding; corrected after, in case one failed to decode.
+const videoFrameCount = ref(props.results.length);
+let previewBitmaps = [];
+let previewTimer = null;
+let previewPos = 0;
+let previewToken = 0;
+let previewResizeObserver = null;
+
+// How many stacks currently carry the post processor's adjustments. Drives both
+// the preview's wording and whether it offers to process the rest.
+const processedCount = computed(() => props.results.filter(isCurrent).length);
+const videoPreviewCoverage = computed(() => {
+	if (isProcessingAll.value) return 'Applying your adjustments to every stack…';
+	if (processedCount.value >= props.results.length) return 'Every frame carries your current adjustments.';
+	return `${processedCount.value} of ${props.results.length} frames carry your adjustments.`;
+});
+
+// Same precedence as exportVideo(): processed, then aligned, then as stacked.
+function previewSourceFor(index) {
+	const result = props.results[index];
+	const processed = processedResults.value[result.id];
+	if (processed?.float32Data) return { float32: processed };
+	const aligned = alignedResults.value?.[index];
+	if (aligned?.blob) return { blob: aligned.blob };
+	if (aligned?.float32Data) return { float32: aligned };
+	if (result.result?.blob) return { blob: result.result.blob };
+	if (result.result?.float32Data) return { float32: result.result };
+	return null;
+}
+
+async function makePreviewBitmap(source) {
+	let bitmap;
+	if (source.blob) {
+		bitmap = await createImageBitmap(source.blob);
+	} else {
+		// Same conversion the encoder does: RGBA 0-1 to 0-255, with the clamping
+		// and rounding left to Uint8ClampedArray.
+		const { float32Data, width, height } = source.float32;
+		const rgba = new Uint8ClampedArray(width * height * 4);
+		const n = Math.min(rgba.length, float32Data.length);
+		for (let i = 0; i < n; i++) rgba[i] = float32Data[i] * 255;
+		bitmap = await createImageBitmap(new ImageData(rgba, width, height));
+	}
+	const scale = PREVIEW_MAX_DIM / Math.max(bitmap.width, bitmap.height);
+	if (scale >= 1) return bitmap;
+	try {
+		const small = await createImageBitmap(bitmap, {
+			resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
+			resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
+			resizeQuality: 'high'
+		});
+		bitmap.close?.();
+		return small;
+	} catch {
+		// Older Safari ignores the resize options and throws instead.
+		return bitmap;
+	}
+}
+
+// Same shape as buildFrameSequence() in videoEncoder.js, as indices: hold the
+// first frame, run forward, hold the last, then walk back for the ping-pong.
+function buildPreviewSequence(count, pingPong) {
+	const seq = [];
+	if (count === 0) return seq;
+	for (let i = 0; i < VIDEO_HOLD_FRAMES; i++) seq.push(0);
+	for (let i = 0; i < count; i++) seq.push(i);
+	for (let i = 0; i < VIDEO_HOLD_FRAMES; i++) seq.push(count - 1);
+	if (pingPong && count > 2) {
+		for (let i = count - 2; i > 0; i--) seq.push(i);
+	}
+	return seq;
+}
+
+const videoDurationLabel = computed(() => {
+	const frames = buildPreviewSequence(videoFrameCount.value, videoPingPong.value).length;
+	if (!frames) return '0s';
+	return `${(frames / videoFps.value).toFixed(1)}s`;
+});
+
+function drawPreviewFrame() {
+	const dst = videoPreviewCanvas.value;
+	if (!dst || previewBitmaps.length === 0) return;
+	const seq = buildPreviewSequence(previewBitmaps.length, videoPingPong.value);
+	if (seq.length === 0) return;
+	const bitmap = previewBitmaps[seq[previewPos % seq.length]];
+	previewPos = (previewPos + 1) % seq.length;
+	if (!bitmap) return;
+
+	// Measured on the canvas itself and scaled by devicePixelRatio, for the same
+	// reason as the still preview: a CSS-sized canvas renders the stack soft.
+	const box = dst.getBoundingClientRect();
+	if (!box.width || !box.height) return;
+	const dpr = window.devicePixelRatio || 1;
+	const cw = Math.max(1, Math.round(box.width * dpr));
+	const ch = Math.max(1, Math.round(box.height * dpr));
+	if (dst.width !== cw || dst.height !== ch) {
+		dst.width = cw;
+		dst.height = ch;
+	}
+	const ctx = dst.getContext('2d');
+	ctx.clearRect(0, 0, cw, ch);
+	const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+	const w = Math.max(1, Math.round(bitmap.width * scale));
+	const h = Math.max(1, Math.round(bitmap.height * scale));
+	ctx.imageSmoothingEnabled = true;
+	ctx.imageSmoothingQuality = 'high';
+	ctx.drawImage(bitmap, Math.round((cw - w) / 2), Math.round((ch - h) / 2), w, h);
+}
+
+function restartPreviewTimer() {
+	if (previewTimer) clearInterval(previewTimer);
+	previewTimer = null;
+	if (!videoPreviewReady.value) return;
+	previewTimer = setInterval(drawPreviewFrame, 1000 / videoFps.value);
+}
+
+async function startVideoPreview() {
+	const token = ++previewToken;
+	// Paused while the new bitmaps decode: the old ones are closed the moment
+	// they are replaced, and drawing a closed bitmap throws.
+	if (previewTimer) clearInterval(previewTimer);
+	previewTimer = null;
+	videoPreviewReady.value = false;
+	const bitmaps = [];
+	for (let i = 0; i < props.results.length; i++) {
+		const source = previewSourceFor(i);
+		if (!source) continue;
+		try {
+			bitmaps.push(await makePreviewBitmap(source));
+		} catch (err) {
+			console.warn('[Video] Preview frame failed to decode:', err.message);
+		}
+	}
+	// The tab was left, or a rebuild overtook this one, while it was decoding.
+	if (token !== previewToken) {
+		bitmaps.forEach(b => b.close?.());
+		return;
+	}
+	previewBitmaps.forEach(b => b.close?.());
+	previewBitmaps = bitmaps;
+	videoFrameCount.value = bitmaps.length;
+	videoPreviewReady.value = bitmaps.length >= 2;
+	previewPos = 0;
+	if (!videoPreviewReady.value) return;
+	drawPreviewFrame();
+	restartPreviewTimer();
+}
+
+function stopVideoPreview() {
+	previewToken++;
+	if (previewTimer) clearInterval(previewTimer);
+	previewTimer = null;
+	previewResizeObserver?.disconnect();
+	previewResizeObserver = null;
+	previewBitmaps.forEach(b => b.close?.());
+	previewBitmaps = [];
+	videoPreviewReady.value = false;
+	previewPos = 0;
+}
+
+// The canvas only exists while the video tab is the one on screen, so its ref
+// appearing and disappearing is the signal to start and stop playing.
+watch(videoPreviewCanvas, (el) => {
+	stopVideoPreview();
+	if (!el) return;
+	if (typeof ResizeObserver !== 'undefined') {
+		previewResizeObserver = new ResizeObserver(() => drawPreviewFrame());
+		previewResizeObserver.observe(el);
+	}
+	// Play what we have straight away, then fill in the rest. A stack nobody has
+	// opened has no processed version yet, and a preview of frames that are
+	// sharp only where you happen to have clicked is worse than no preview. The
+	// export runs this same pass anyway, so it costs nothing extra.
+	startVideoPreview();
+	processAllForPreview();
+});
+
+function processAllForPreview() {
+	if (isProcessingAll.value || isEncodingVideo.value) return;
+	if (processedCount.value >= props.results.length) return;
+	processAllImages().catch(err => console.warn('[Video] Preview processing failed:', err.message));
+}
+
+watch(videoFps, restartPreviewTimer);
+watch(videoPingPong, () => { previewPos = 0; });
+
+// Processing a stack changes which frames the preview should be playing. One
+// rebuild per change, except during a bulk pass: that fires once per image, so
+// it waits for the pass to finish rather than re-decoding the set N times.
+watch([processedCount, isProcessingAll], () => {
+	if (!videoPreviewCanvas.value || isProcessingAll.value) return;
+	startVideoPreview();
 });
 
 // Update export filename when navigating between images
@@ -582,7 +925,12 @@ watch(currentResult, (result) => {
 
 /* Matches the toolbar's other secondary buttons (Rate, Publish). Styled here
    rather than in PostProcessor because scoped CSS does not reach into another
-   component's slot content. */
+   component's slot content. The tooltip hangs on the wrapper: a disabled
+   button receives no hover, so the aligned state would be the one state with
+   no explanation. */
+.align-wrap {
+	display: inline-flex;
+}
 .align-btn {
 	padding: 8px 15px;
 	border-radius: 7px;
@@ -598,15 +946,12 @@ watch(currentResult, (result) => {
 }
 .align-btn:hover:not(:disabled) {
 	background: rgba(255, 255, 255, 0.11);
-	color: #ffffff;
 }
 .align-btn:disabled {
-	opacity: 0.45;
+	opacity: 0.5;
 	cursor: not-allowed;
 }
 
-/* Variant navigator, rendered into the post processor's toolbar. Steps through
-   the set this component holds: the continuous stacks, or a batch of files. */
 .variant-nav {
 	display: flex;
 	align-items: center;
@@ -682,47 +1027,200 @@ watch(currentResult, (result) => {
 	color: var(--eise-gilt-lt);
 }
 
-/* Entries for the Export button's dropdown in the post processor toolbar. The
-   dropdown itself is PostProcessor's (the kebab-dropdown pattern); these are
-   slotted in from here, so they are styled here — scoped CSS does not reach
-   across into another component's slot content. */
-.export-menu-item {
-	display: block;
-	width: 100%;
-	padding: 8px 12px;
-	background: none;
-	border: none;
-	color: #333;
-	text-align: left;
-	cursor: pointer;
+/* The set's half of the Export modal. The modal is PostProcessor's, but this
+   content is slotted in from here, so it is styled here too: scoped CSS does
+   not reach across into another component's slot content. Everything below
+   mirrors the modal's own fields and buttons rather than inventing a second
+   look for the same panel. */
+.batch-field {
+	display: flex;
+	flex-direction: column;
+	gap: 9px;
+	min-width: 0;
+}
+.batch-label {
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--eise-label);
+}
+.batch-destination {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.batch-destination-text {
+	flex: 1 1 140px;
+	min-width: 0;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--eise-muted-2);
+}
+.batch-destination-text strong {
+	color: var(--eise-bright);
+	font-weight: 600;
+}
+.batch-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.batch-btn {
+	flex: 1 1 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 7px;
+	height: 40px;
+	padding: 0 14px;
+	border-radius: 7px;
+	background: rgba(255, 255, 255, 0.06);
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	color: var(--eise-bright);
+	font-family: inherit;
 	font-size: 14px;
-	font-weight: bold;
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color 0.15s, border-color 0.15s;
 }
-
-.export-menu-item:hover:not(:disabled) {
-	background: #f0f0f0;
+.batch-btn:hover:not(:disabled) {
+	background: rgba(255, 255, 255, 0.12);
+	border-color: rgba(255, 255, 255, 0.3);
 }
-
-.export-menu-item:disabled {
-	opacity: 0.45;
+.batch-btn:disabled {
+	opacity: 0.5;
 	cursor: not-allowed;
 }
-
-.export-menu-item small {
+.batch-btn.primary {
+	background: var(--eise-gilt);
+	border-color: transparent;
+	color: var(--eise-panel);
+}
+.batch-btn.primary:hover:not(:disabled) { background: #f3d290; }
+.batch-dl {
+	flex: 0 0 auto;
+	color: var(--eise-gilt-lt);
+}
+.batch-btn.primary .batch-dl { color: currentColor; }
+/* The tooltip lives on this wrapper rather than the button: a disabled button
+   receives no hover, so the one state that most needs explaining would be the
+   one state with no tooltip. */
+.batch-align {
 	display: block;
-	margin-top: 1px;
-	font-size: 11px;
-	font-weight: normal;
-	color: #888;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+}
+.batch-align .batch-btn {
+	width: 100%;
+}
+/* The folder is a destination, not an export: it sizes to its label and sits
+   beside the sentence that says where files will land. */
+.batch-folder-btn {
+	flex: 0 0 auto;
+	height: 34px;
+	font-size: 13px;
+}
+.batch-note {
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.55;
+	color: var(--eise-muted-2);
+}
+.batch-progress {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--eise-gilt-lt);
 }
 
-.export-menu-sep {
-	height: 1px;
-	margin: 4px 6px;
-	background: #eee;
+/* Frame rate, as the three speeds anyone actually picks. */
+.batch-presets {
+	display: flex;
+	gap: 6px;
+}
+.batch-preset {
+	flex: 1 1 0;
+	height: 36px;
+	border-radius: 7px;
+	background: rgba(255, 255, 255, 0.04);
+	border: 1px solid var(--eise-panel-border);
+	color: var(--eise-body);
+	font-family: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color 0.15s, border-color 0.15s;
+}
+.batch-preset:hover:not(.active) { background: rgba(255, 255, 255, 0.06); }
+.batch-preset.active {
+	background: rgba(217, 169, 74, 0.16);
+	border-color: rgba(217, 169, 74, 0.6);
+	color: var(--eise-bright);
+}
+.batch-check {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	cursor: pointer;
+}
+.batch-check input {
+	margin: 2px 0 0;
+	accent-color: var(--eise-gilt);
+	cursor: pointer;
+}
+.batch-check-text {
+	font-size: 14px;
+	color: var(--eise-body);
+}
+.batch-check-text small {
+	display: block;
+	margin-top: 2px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--eise-muted-2);
+}
+
+/* The loop playing in the modal's media column. Same frame as the still
+   preview it replaces, so switching tabs does not resize the modal. */
+.video-preview-frame {
+	position: relative;
+	display: grid;
+	place-items: center;
+	aspect-ratio: 4 / 3;
+	padding: 10px;
+	box-sizing: border-box;
+	background: #000000;
+	border: 1px solid rgba(255, 255, 255, 0.09);
+	border-radius: 10px;
+	overflow: hidden;
+}
+.video-preview-frame canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+.video-preview-note {
+	position: absolute;
+	font-size: 13px;
+	color: var(--eise-muted);
+}
+.video-preview-hint {
+	margin: 8px 0 0;
+	font-size: 12px;
+	line-height: 1.55;
+	color: var(--eise-muted-2);
+	text-align: center;
+}
+@media (max-width: 860px) {
+	/* Matches the still preview's behaviour in the stacked layout: the loop is
+	   there to confirm the motion, not to be studied. */
+	.video-preview-frame {
+		aspect-ratio: auto;
+		height: 160px;
+		max-width: 240px;
+		margin: 0 auto;
+	}
 }
 
 /* Progress for a whole-set export. A floating pill in the canvas's top-right,

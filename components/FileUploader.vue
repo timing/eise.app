@@ -349,6 +349,19 @@
 			</span>
 		</NuxtLink>
 
+		<!-- The batch route, told in the same three-step language as the hero
+		     comparison above. Sits under the gallery pick because it is the
+		     newest thing the app does, not part of the basic pitch. -->
+		<section class="home-anim">
+			<h2 class="home-h2">New: Full stack to animation pipeline</h2>
+			<p>Drop in a whole evening of clips at once. Eise stacks each one, the post processor applies your adjustments to the entire set, and the export writes it out as a rotation video. One pass, no other software.</p>
+			<AnimationPipeline />
+			<p class="home-anim-link">
+				<NuxtLink to="/about/help/#batch">More about the stack to animation pipeline
+					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13m0 0-5-5m5 5-5 5" /></svg>
+				</NuxtLink>
+			</p>
+		</section>
 
 		<h2 class="home-h2">File support (no PIPP needed!)</h2>
 		<p>Eise supports a wide range of video files like SER, AVI, MP4, MOV and raw image formats. If you select a video, the frames will be stacked and the postprocessor opens. If you select multiple videos you can either start batch mode to have one stack per video, or you can combine all frames into one stack. In batch mode you can also export all separate frames as a video. Nice for a <NuxtLink to="/about/help/#batch">Jupiter rotation timelapse</NuxtLink>. Let me know if your file format does not work.</p>
@@ -398,6 +411,7 @@ import { computed, defineEmits, ref, onMounted, watch, inject } from 'vue';
 import { useEventBus } from '@/composables/eventBus';
 // useSerReader removed - now using useSerParser + useDebayerReader
 import FileMetaCard from '@/components/FileMetaCard.vue';
+import AnimationPipeline from '@/components/AnimationPipeline.vue';
 import { useAviReader } from '@/composables/useAviReader';
 import { useFFmpegReader } from '@/composables/useFFmpegReader';
 import { useMediabunnyReader } from '@/composables/useMediabunnyReader';
@@ -3307,6 +3321,43 @@ async function processFiles(files, options = {}) {
 		height: auto;
 		aspect-ratio: 1;
 	}
+}
+/* The animation pipeline block. Its paragraphs sit inside a <section>, so the
+   .home-intro > p rule that holds the rest of this column at body size does not
+   reach them. */
+.home-anim {
+	margin: 0 0 34px;
+}
+.home-anim p {
+	margin: 0 0 18px;
+	font-size: 14px;
+	line-height: 1.65;
+	color: #b7ccd2;
+	text-wrap: pretty;
+}
+/* The run caps its own frames, so this only has to place it. The inner row
+   carries .comparison-images for the shared figure styling, which also drags
+   in the hero comparison's 560px cap above; three steps need more than that,
+   and the run has its own ceiling anyway. */
+.home-anim .anim-pipeline {
+	margin: 0 0 14px;
+}
+.home-anim .anim-pipeline .pipeline-row {
+	max-width: none;
+}
+.home-anim-link {
+	margin: 0;
+}
+.home-anim-link a {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--eise-link);
+	font-weight: 600;
+	text-decoration: none;
+}
+.home-anim-link a:hover {
+	text-decoration: underline;
 }
 .home-h2 {
 	margin: 0 0 12px;

@@ -123,7 +123,10 @@
 						<p>Once your stacks are aligned, you can export them as an MP4 animation. This creates a timelapse video showing planetary rotation or surface changes across your imaging session.</p>
 					</div>
 				</div>
-				<video src="/Jupiter_animation_full_eise_workflow.mp4" autoplay loop muted playsinline class="help-video"></video>
+				<figure class="help-figure">
+					<AnimationPipeline />
+					<figcaption>Nine clips of Jupiter from one evening: each stacked on its own, all nine processed together with the same adjustments, then exported as an MP4 of the planet turning. The first pile is what a stack looks like before the post processor, which is why it is so dim.</figcaption>
+				</figure>
 			</section>
 
 			<section id="post-processing" class="page-section">
@@ -288,6 +291,7 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue';
+import AnimationPipeline from '@/components/AnimationPipeline.vue';
 import { useFeedback } from '@/composables/useFeedback';
 
 const webGPUSupported = inject('webGPUSupported');
