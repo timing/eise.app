@@ -1707,6 +1707,32 @@ export function useAviReader() {
             }
         };
 
+        // No valid frames: say so. The raw lane above has had this check for a
+        // while, the MJPEG lane never did - it emitted stack-failed (which is
+        // analytics-only and paints no banner) and stopped the spinner, so the
+        // user was dropped back on the file picker with nothing to read. A
+        // planet sitting against the frame edge, which rejects every frame as
+        // cut-off, is the easiest way to land here.
+        if (bestFramesForStacking.length === 0) {
+            const totalSkipped = cutOffFrames + skippedFrames + oversizedFrames;
+            let errorMsg = 'Stacking failed: no valid frames could be processed.';
+
+            if (cutOffFrames > frameCount * 0.9 && !surfaceMode) {
+                errorMsg = NO_TARGET_MESSAGE;
+            } else if (skippedFrames === frameCount) {
+                errorMsg = `All ${frameCount} frames failed during analysis. The video may be corrupted or contain no recognizable content.`;
+            } else if (totalSkipped > 0) {
+                errorMsg = `No valid frames: ${cutOffFrames} cut-off, ${skippedFrames} decode-failed, ${oversizedFrames} oversized out of ${frameCount} total.`;
+            }
+
+            addLog(errorMsg);
+            emit('upload-error', errorMsg);
+            emit('stack-failed', { component: 'useAviReader', reason: 'no valid frames (MJPEG)', details: { cutOffFrames, skippedFrames, oversizedFrames, frameCount } });
+            emit('show-error');
+            terminateGpuWorker();
+            return;
+        }
+
         // Manual threshold mode
         if (manualThreshold) {
             const allFramesSorted = [...allAnalyzedFrames].sort((a, b) => b.sharpness - a.sharpness);

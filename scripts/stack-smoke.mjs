@@ -1,0 +1,160 @@
+// End-to-end smoke test for the stacking flows, driven through the real UI.
+//
+// Usage (dev server must be running):
+//   node scripts/stack-smoke.mjs <file> [more files ...]
+//        [--mode combine|batch] [--expect post-processor|error]
+//        [--percentage N] [--origin http://localhost:3000] [--timeout 600]
+//        [--headed]
+//
+// One file  -> selects it and presses Stack.
+// Several   -> answers the batch dialog ("Combine into one" by default,
+//              --mode batch for "Stack separately").
+//
+// Why this exists: multi-AVI combined stacking had no branch in processFiles at
+// all, so pressing Stack silently returned the user to the batch dialog (GitHub
+// issue #9). A selection reaching no reader looks identical to a selection that
+// is still loading, which is why it went unnoticed - only something that clicks
+// through the flow and insists on an outcome catches it.
+//
+// --expect error is for selections that CANNOT be stacked (MJPEG files asked to
+// combine, SER mixed with AVI): those must land on the actionable error card,
+// never back on the batch dialog.
+//
+// Headless Chromium needs the WebGPU flags below or requestAdapter() returns
+// null and every run dies on "GPU required" instead of testing anything.
+import { chromium } from 'playwright';
+import path from 'node:path';
+
+const argv = process.argv.slice(2);
+function flag(name, fallback) {
+    const i = argv.indexOf(`--${name}`);
+    if (i === -1) return fallback;
+    const value = argv[i + 1];
+    argv.splice(i, 2);
+    return value;
+}
+const mode = flag('mode', 'combine');
+const expected = flag('expect', 'post-processor');
+const percentage = flag('percentage', null);
+const origin = flag('origin', 'http://localhost:3000');
+const headed = argv.includes('--headed') && argv.splice(argv.indexOf('--headed'), 1);
+const timeoutMs = Number(flag('timeout', '600')) * 1000;
+const files = argv.map(f => path.resolve(f));
+
+if (files.length === 0) {
+    console.error('usage: node scripts/stack-smoke.mjs <file> [...] [--mode combine|batch] [--expect post-processor|error]');
+    process.exit(2);
+}
+
+const browser = await chromium.launch({
+    headless: !headed,
+    args: ['--enable-unsafe-webgpu', '--use-angle=metal', '--enable-features=Vulkan,WebGPU'],
+});
+const page = await browser.newPage();
+page.on('console', (m) => {
+    const t = m.text();
+    if (m.type() === 'error') console.log('  [page error]', t.slice(0, 200));
+    else if (/Reader|reader|stacking|Stack|fallback|mediabunny|ffmpeg/i.test(t)) console.log('  [page]', t.slice(0, 160));
+});
+page.on('pageerror', (e) => console.log('  [page exception]', e.message));
+page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await d.dismiss(); });
+
+await page.goto(origin, { waitUntil: 'domcontentloaded' });
+
+const hasGpu = await page.evaluate(async () => !!(navigator.gpu && await navigator.gpu.requestAdapter()));
+if (!hasGpu) {
+    console.error('No WebGPU adapter in this browser. Nothing was tested.');
+    await browser.close();
+    process.exit(1);
+}
+
+// Vue has to hydrate before the picker's change handler exists: setting the
+// input's files before that is accepted by the DOM and then ignored, which
+// looks exactly like the bug under test.
+await page.waitForFunction(() => {
+    const el = document.querySelector('input[type="radio"][value="percentage"]');
+    return !!el && !el.disabled;
+}, null, { timeout: 30_000 });
+await page.waitForTimeout(2000);
+
+// Percentage mode, so a run finishes without a human picking a threshold.
+await page.check('input[type="radio"][value="percentage"]');
+if (percentage) await page.fill('.opt-inline .number-input', String(percentage));
+
+console.log(`selecting ${files.length} file(s): ${files.map(f => path.basename(f)).join(', ')}`);
+await page.setInputFiles('#file-upload', files);
+
+// Only multiple SER/AVI raise the batch question; image sequences go straight
+// to the Stack button, so look for the dialog rather than assume it.
+const hasDialog = await page.waitForSelector('.batch-choice-dialog', { timeout: 15_000 }).then(() => true).catch(() => false);
+
+if (hasDialog) {
+    console.log(`batch dialog: ${(await page.textContent('.batch-choice-dialog h4')).trim()}`);
+    const button = mode === 'batch' ? '.batch-choice-buttons button.btn-primary' : '.batch-choice-buttons button.btn-secondary';
+    await page.click(button);
+    console.log(`chose: ${mode === 'batch' ? 'Stack separately' : 'Combine into one'}`);
+    if (mode === 'batch') {
+        // Batch mode queues the files and waits for its own Start press.
+        await page.waitForSelector('.batch-start', { timeout: 30_000 });
+        await page.click('.batch-start');
+        console.log('started the batch');
+    }
+} else {
+    await page.waitForSelector('.selected-files .action-buttons .btn-primary', { timeout: 60_000 });
+    await page.click('.selected-files .action-buttons .btn-primary');
+    console.log('pressed Stack');
+}
+
+// Ways a run can end: the post-processor (success), an error card, the batch
+// dialog returning (the issue-9 loop), or a prompt that wants a human.
+const started = Date.now();
+let lastCaption = '';
+let outcome = null;
+while (Date.now() - started < timeoutMs) {
+    const state = await page.evaluate(() => {
+        // index.vue keeps the colour-profile and quality steps mounted behind
+        // v-show, so presence in the DOM says nothing. Only a laid-out element
+        // is actually on screen.
+        const visible = (sel) => {
+            const el = document.querySelector(sel);
+            return !!el && !!el.offsetParent;
+        };
+        return {
+            url: location.pathname,
+            error: visible('.error-message') ? document.querySelector('.error-message p')?.textContent?.trim() : null,
+            dialog: visible('.batch-choice-dialog'),
+            colorProfile: visible('.thumbnails .thumbnail-wrapper'),
+            quality: visible('.quality-selector, .threshold-controls'),
+            cancelled: visible('.cancelled-message'),
+            caption: document.querySelector('.caption')?.innerText?.trim() || '',
+        };
+    });
+    if (state.caption && state.caption !== lastCaption) {
+        lastCaption = state.caption;
+        console.log(`  ${state.caption}`);
+    }
+    if (state.url.includes('post-processor')) { outcome = 'post-processor'; break; }
+    if (state.error) { outcome = `error: ${state.error}`; break; }
+    if (state.dialog) { outcome = 'back at the batch dialog (issue 9)'; break; }
+    if (state.colorProfile) {
+        // Files that do not declare a Bayer pattern (most AVI) ask the user to
+        // pick one. Take the auto-detected thumbnail and carry on, so the test
+        // still covers everything downstream of the picker.
+        console.log('  colour profile picker: taking the auto-detected pattern');
+        const auto = await page.$('.thumbnails .thumbnail-wrapper.autodetected') || await page.$('.thumbnails .thumbnail-wrapper');
+        await auto.click();
+        await page.waitForTimeout(1000);
+        continue;
+    }
+    if (state.quality) { outcome = 'waiting on the quality selector (needs a human)'; break; }
+    if (state.cancelled) { outcome = 'cancelled'; break; }
+    await page.waitForTimeout(500);
+}
+
+const ok = expected === 'error'
+    ? !!outcome && outcome.startsWith('error:')
+    : outcome === expected;
+console.log(`\noutcome: ${outcome || 'timed out'}`);
+console.log(`expected: ${expected} - ${ok ? 'PASS' : 'FAIL'}`);
+await browser.close();
+process.exit(ok ? 0 : 1);

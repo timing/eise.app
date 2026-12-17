@@ -12,6 +12,8 @@
  * - Multiple FourCC formats
  */
 
+import { UserError } from './useSentryReporting';
+
 // Supported FourCC codes for direct reading (uncompressed/raw)
 export const EASY_FOURCCS = ['DIB ', 'Y800', 'YUY2', 'UYVY', 'RGB ', 'RAW '];
 export const MJPEG_FOURCC = 'MJPG';
@@ -579,6 +581,138 @@ export function useAviParser() {
         init,
         getMetadata,
         getFrameIndex,
+        readFrame,
+        readFrameFlipped,
+    };
+}
+
+/**
+ * Create a multi-file AVI parser that combines several files into one sequence.
+ * Mirrors useMultiSerParser so useDebayerReader can consume it unchanged: the
+ * frames of file 2 simply continue where file 1 stopped.
+ *
+ * Only the raw-Bayer lane uses this. MJPEG and uncompressed BGR AVIs are read
+ * by useAviReader, which is written around a single file + frame index, so
+ * FileUploader keeps those on batch mode instead.
+ */
+/**
+ * Header-only probe: what lane does this AVI belong to?
+ * Reads the first 5MB, never the frame index, so it is cheap enough to run
+ * over a whole multi-file selection before committing to a reader.
+ */
+export async function probeAviFile(file) {
+    const headerProbeSize = Math.min(file.size, 1024 * 1024 * 5);
+    const buffer = await file.slice(0, headerProbeSize).arrayBuffer();
+    const header = parseAviHeader(buffer, file.size);
+    if (!header) {
+        return { name: file.name, ok: false, fourCC: 'unknown', isRawBayer: false };
+    }
+    return {
+        name: file.name,
+        ok: true,
+        fourCC: header.fourCC,
+        bpp: header.bpp,
+        width: header.width,
+        height: header.height,
+        isRawBayer: is8bitRawFormat(header.fourCC, header.bpp),
+    };
+}
+
+export function useMultiAviParser() {
+    let parsers = [];
+    let files = [];
+    let combinedMetadata = null;
+    let frameOffsets = []; // [0, file1FrameCount, file1+file2FrameCount, ...]
+
+    async function init(inputFiles) {
+        files = inputFiles;
+        parsers = [];
+        frameOffsets = [0];
+
+        for (const file of inputFiles) {
+            const parser = useAviParser();
+            await parser.init(file);
+            parsers.push(parser);
+
+            const meta = parser.getMetadata();
+            frameOffsets.push(frameOffsets[frameOffsets.length - 1] + meta.frameCount);
+        }
+
+        // Every file must describe the same sensor output, otherwise the frames
+        // cannot share one crop, one demosaic and one accumulator. Collect all
+        // offenders so the UI can highlight them in one go.
+        const firstMeta = parsers[0].getMetadata();
+        const firstName = files[0].name;
+        const mismatches = [];
+        for (let i = 1; i < parsers.length; i++) {
+            const meta = parsers[i].getMetadata();
+            const reasons = [];
+            if (meta.width !== firstMeta.width || meta.height !== firstMeta.height) {
+                reasons.push(`${meta.width}×${meta.height} vs ${firstMeta.width}×${firstMeta.height}`);
+            }
+            if (meta.fourCC !== firstMeta.fourCC) {
+                reasons.push(`${meta.fourCC || 'unknown'} vs ${firstMeta.fourCC || 'unknown'}`);
+            }
+            if (meta.bpp !== firstMeta.bpp) {
+                reasons.push(`${meta.bpp}-bit vs ${firstMeta.bpp}-bit`);
+            }
+            if (meta.bayerPattern?.opencv !== firstMeta.bayerPattern?.opencv) {
+                reasons.push('different Bayer pattern');
+            }
+            if (reasons.length) {
+                mismatches.push({ name: files[i].name, reasons });
+            }
+        }
+        if (mismatches.length) {
+            const names = mismatches.map(m => `"${m.name}" (${m.reasons.join(', ')})`).join(', ');
+            const noun = mismatches.length === 1 ? 'file' : 'files';
+            throw new UserError(
+                `${mismatches.length} ${noun} don't match the reference "${firstName}" (${firstMeta.width}×${firstMeta.height}, ${firstMeta.bpp}-bit ${firstMeta.fourCC || 'unknown'}): ${names}. Remove them from the list below, or cancel and pick "Batch mode" to stack them separately.`,
+                { mismatchedFileNames: mismatches.map(m => m.name) }
+            );
+        }
+
+        const totalFrames = frameOffsets[frameOffsets.length - 1];
+        combinedMetadata = {
+            ...firstMeta,
+            frameCount: totalFrames,
+            fileCount: inputFiles.length,
+            fileNames: inputFiles.map(f => f.name),
+            // Byte offsets belong to the first file only; nothing downstream of
+            // the debayer reader may treat them as valid for the whole set.
+            moviListOffset: undefined,
+            moviListSize: undefined,
+        };
+
+        return combinedMetadata;
+    }
+
+    function getMetadata() {
+        return combinedMetadata;
+    }
+
+    function mapFrameIndex(globalIndex) {
+        for (let i = 0; i < parsers.length; i++) {
+            if (globalIndex < frameOffsets[i + 1]) {
+                return { parserIndex: i, localIndex: globalIndex - frameOffsets[i] };
+            }
+        }
+        throw new Error(`Frame index ${globalIndex} out of range`);
+    }
+
+    async function readFrame(globalIndex) {
+        const { parserIndex, localIndex } = mapFrameIndex(globalIndex);
+        return parsers[parserIndex].readFrame(localIndex);
+    }
+
+    async function readFrameFlipped(globalIndex) {
+        const { parserIndex, localIndex } = mapFrameIndex(globalIndex);
+        return parsers[parserIndex].readFrameFlipped(localIndex);
+    }
+
+    return {
+        init,
+        getMetadata,
         readFrame,
         readFrameFlipped,
     };

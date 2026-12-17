@@ -1538,7 +1538,10 @@ async function processFiles(files, options = {}) {
 	setStackingMode(qualityMode.value === 'continuous' ? 'continuous' : 'single');
 
 	const rawFiles = files.filter(isRawFile);
-	const videoFiles = files.filter(file => file.type.startsWith('video/') || file.name.endsWith('.ser') || file.name.endsWith('.avi'));
+	// Case-insensitive on purpose: onFilesSelected lower-cases before deciding
+	// a selection is batchable, so a capital .AVI that passed the batch dialog
+	// has to be recognised here too or the selection reaches no reader at all.
+	const videoFiles = files.filter(file => file.type.startsWith('video/') || /\.(ser|avi)$/i.test(file.name));
 	// Exclude camera RAW from the RGBA image reader; it takes the LibRaw path below.
 	const imageFiles = files.filter(file => file.type.startsWith('image/') && !isRawFile(file));
 
@@ -1679,6 +1682,22 @@ async function processFiles(files, options = {}) {
 		return;
 	}
 
+	// Combining needs one reader for the whole set, and SER and AVI are read by
+	// different ones. Without this the SER branch below would stack the SER files
+	// and drop the AVIs on the floor without a word.
+	if (serFiles.length > 0 && aviFiles.length > 0) {
+		eventBusEmit('file-rejected', { source: 'bad_combination', message: 'SER and AVI mixed for combined stacking' });
+		showActionableError(
+			"SER and AVI files can't be merged into one stack - they're read by different decoders.",
+			[
+				{ label: 'Stack them separately', description: 'Re-select the files and pick "Stack separately (batch)" to get one stack per file.' },
+				{ label: 'Combine one format at a time', description: 'Select only the SER files, or only the AVI files, and combine those.' }
+			]
+		);
+		isProcessing.value = false;
+		return;
+	}
+
 	// Handle multiple SER files (combined stacking) - when user chose "Combine" option
 	if (serFiles.length > 1) {
 		if (!effectiveUseGpu.value) {
@@ -1710,8 +1729,72 @@ async function processFiles(files, options = {}) {
 		return;
 	}
 
+	// Handle multiple AVI files (combined stacking) - when user chose "Combine".
+	// Only the 8-bit raw Bayer lane can be combined: useMultiAviParser chains the
+	// frame sequences and the debayer reader consumes them exactly as it does for
+	// multi-SER. MJPEG, uncompressed BGR and anything needing FFmpeg are read by
+	// useAviReader / useFFmpegReader, both written around a single file, so those
+	// have to go to batch mode - and must be told so. Falling through here used to
+	// end processFiles with no branch taken and no message, which left the file
+	// list on screen and sent every press of Stack back to the batch dialog
+	// (GitHub issue #9).
+	if (aviFiles.length > 1) {
+		if (!effectiveUseGpu.value) {
+			eventBusEmit('upload-error', gpuRequiredError());
+			eventBusEmit('show-error');
+			isProcessing.value = false;
+			return;
+		}
+
+		const { useMultiAviParser, probeAviFile } = await import('@/composables/useAviParser');
+
+		// Header-only probe first: one unsupported file means the whole selection
+		// belongs in batch mode, and we want to say that before any frame index
+		// gets scanned.
+		const probes = [];
+		for (const f of aviFiles) probes.push(await probeAviFile(f));
+		const unsupported = probes.filter(p => !p.isRawBayer);
+		if (unsupported.length > 0) {
+			const kinds = [...new Set(unsupported.map(p => p.fourCC || 'unknown'))].join(', ');
+			addLog(`Combined stacking needs raw Bayer AVI; found ${kinds}`);
+			eventBusEmit('file-rejected', { source: 'avi_combine_unsupported', message: `avi_combine_unsupported: ${kinds}` });
+			showActionableError(
+				`These AVI files (${kinds}) can only be stacked one at a time. Merging several files into one stack works for raw Bayer AVI, the format planetary cameras record.`,
+				[
+					{ label: 'Stack them separately', description: 'Re-select the files and pick "Stack separately (batch)". You get one stack per file, and can export them as a video.' },
+					{ label: 'Record raw instead', description: 'In FireCapture or SharpCap, record as SER or raw AVI rather than MJPEG. Multiple SER files combine into one stack.' }
+				]
+			);
+			isProcessing.value = false;
+			return;
+		}
+
+		setTrackingContext({ file_type: 'avi', reader: 'debayer', gpu_enabled: effectiveUseGpu.value });
+		addLog(`Processing ${aviFiles.length} AVI files for combined stacking`);
+
+		const { useDebayerReader } = await import('@/composables/useDebayerReader');
+
+		const parser = useMultiAviParser();
+		await parser.init(aviFiles);
+
+		const reader = useDebayerReader();
+		await reader.init(aviFiles[0], parser);  // First file for reference, parser handles all
+		await reader.processFile({
+			maxFrames: effectiveMaxFrames.value,
+			manualThreshold: effectiveQualityMode.value === 'manual' || effectiveQualityMode.value === 'continuous',
+			cropMarginPercent: effectiveCropMargin.value,
+			stackPercentage: effectiveStackPercentage.value,
+			drizzleScale: effectiveDrizzleScale.value,
+			surfaceMode: surfaceMode.value,
+		});
+		return;
+	}
+
 	if( videoFiles.length == 1 ){
 		let fileToProcess = videoFiles[0];
+		// Extension tests below are case-insensitive: a .SER picked up by the
+		// video filter must still reach the SER reader and not FFmpeg.
+		const ext = fileToProcess.name.toLowerCase();
 		// One stack_start per attempt: if mediabunny already fired it, the FFmpeg
 		// fallback branch below skips its own emit so we don't double-count. The
 		// reader context still gets updated so stack_finished/stack_failed carry
@@ -1719,7 +1802,7 @@ async function processFiles(files, options = {}) {
 		let stackStartEmitted = false;
 
 		// Handle SER files with unified debayer reader
-		if (fileToProcess.name.endsWith('.ser')) {
+		if (ext.endsWith('.ser')) {
 			if (!effectiveUseGpu.value) {
 				eventBusEmit('upload-error', gpuRequiredError());
 				eventBusEmit('show-error');
@@ -1749,10 +1832,10 @@ async function processFiles(files, options = {}) {
 			return;
 		}
 
-		let needsFfmpeg = !fileToProcess.name.endsWith('.avi'); // Non-AVI always needs FFmpeg
+		let needsFfmpeg = !ext.endsWith('.avi'); // Non-AVI always needs FFmpeg
 		let expectedFrameCount = null; // From AVI header if available
 
-		if (fileToProcess.name.endsWith('.avi') && !liteMode.value && effectiveUseGpu.value) {
+		if (ext.endsWith('.avi') && !liteMode.value && effectiveUseGpu.value) {
 			// First, just check the header (only 5MB) to see if we can process directly
 			const { readAviFile, checkAviFormat } = useAviReader();
 
@@ -1803,11 +1886,11 @@ async function processFiles(files, options = {}) {
 				needsFfmpeg = true;
 				expectedFrameCount = formatInfo.frameCount; // Use frame count from header
 			}
-		} else if (fileToProcess.name.endsWith('.avi') && liteMode.value) {
+		} else if (ext.endsWith('.avi') && liteMode.value) {
 			// Lite mode: force FFmpeg for AVI files too
 			addLog('Lite mode: using FFmpeg for AVI processing');
 			needsFfmpeg = true;
-		} else if (fileToProcess.name.endsWith('.avi') && !effectiveUseGpu.value) {
+		} else if (ext.endsWith('.avi') && !effectiveUseGpu.value) {
 			// User selected CPU: route AVI through FFmpeg so it hits the fixed CPU path
 			addLog('CPU mode: using FFmpeg for AVI processing');
 			needsFfmpeg = true;
@@ -2118,7 +2201,7 @@ async function processFiles(files, options = {}) {
 
 		// Only switch to processing view after we know the file loaded successfully
 		// Determine file type for tracking (could be AVI needing FFmpeg or other video format)
-		const ffmpegFileType = fileToProcess.name.endsWith('.avi') ? 'avi' : 'video';
+		const ffmpegFileType = ext.endsWith('.avi') ? 'avi' : 'video';
 		setTrackingContext({ file_type: ffmpegFileType, reader: 'ffmpeg', gpu_enabled: effectiveUseGpu.value });
 		if (!stackStartEmitted) {
 			emit('processing-started');
@@ -2465,6 +2548,17 @@ async function processFiles(files, options = {}) {
 			eventBusEmit('upload-error', `Couldn't open this image: ${reason}`);
 			eventBusEmit('show-error');
 		}
+	} else {
+		// Nothing above claimed the selection. Every branch here returns or
+		// throws, so reaching this point means the UI would otherwise sit there
+		// with the file list still on screen and no explanation - the silent
+		// dead end behind the "Stack does nothing" reports. Say something.
+		const kinds = [...new Set(files.map(f => (f.name.split('.').pop() || '?').toLowerCase()))].join(', ');
+		addLog(`No reader matched this selection (${files.length} file(s): ${kinds})`);
+		eventBusEmit('file-rejected', { source: 'no_reader_match', message: `no_reader_match: ${files.length}x ${kinds}` });
+		eventBusEmit('upload-error', `Eise couldn't work out how to process this selection (${kinds}). Try one video file, or several SER/AVI files of the same format.`);
+		eventBusEmit('show-error');
+		isProcessing.value = false;
 	}
 }
 </script>
