@@ -60,9 +60,10 @@
 						<NuxtLink to="/about/planetary-stacking-software-comparison/" @click="menuOpen = false">Stacking Software Comparison</NuxtLink>
 						<div class="menu-divider"></div>
 						<NuxtLink to="/tools/" @click="menuOpen = false">SER Tools</NuxtLink>
-						<!-- Desktop app only. isElectron stays false during prerender, so
-						     the generated HTML never ships this link to the website. -->
-						<NuxtLink v-if="isElectron" to="/settings/" @click="menuOpen = false">Desktop settings</NuxtLink>
+						<!-- Desktop app only, plus ?electron=1 for previewing it in a
+						     browser. desktopView stays false during prerender, so the
+						     generated HTML never ships this link to the website. -->
+						<NuxtLink v-if="desktopView" to="/settings/" @click="menuOpen = false">Desktop settings</NuxtLink>
 					</div>
 				</div>
 			</nav>
@@ -159,7 +160,7 @@ function onWordmarkClick(event) {
 const menuOpen = ref(false);
 const hamburgerRef = ref(null);
 const { openFeedback } = useFeedback();
-const { isElectron, hydrateDesktopSettings } = useDesktopSettings();
+const { desktopView, hydrateDesktopSettings } = useDesktopSettings();
 onMounted(() => hydrateDesktopSettings());
 
 // Close the menu on any click outside the hamburger. A document listener is

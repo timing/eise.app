@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { registerScheme, registerHandler } = require('./protocol');
-const { applyPendingUpdate, startUpdateChecker } = require('./updater');
+const { applyPendingUpdate, startUpdateChecker, checkAndDownload, readStagedVersion } = require('./updater');
 
 // package.json is named "eise" now, but builds up to and including 2026.09.19
 // shipped as "nuxt-app" and Electron derived the app name from it. setName keeps
@@ -309,6 +309,41 @@ ipcMain.handle('get-platform-info', () => {
     chrome_version: process.versions.chrome,
   };
 });
+
+/**
+ * Manual update check, for the button on the Settings page. The background
+ * checker only runs 10 seconds after launch and then every few hours, and an
+ * update it stages applies on the NEXT launch, so without this a user who
+ * just heard a fix shipped has no way to pull it in and no way to see what
+ * state they are in.
+ *
+ * Returns the updater's own result verbatim: offline / up-to-date / ready /
+ * failed. The renderer decides the wording.
+ */
+ipcMain.handle('check-for-updates', async (event) => {
+  try {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return await checkAndDownload(win, getAppFilesDir());
+  } catch (err) {
+    console.error('Manual update check failed:', err);
+    return { status: 'failed', reason: err.message || String(err) };
+  }
+});
+
+/**
+ * Restart into a staged update. applyPendingUpdate() runs on launch, so the
+ * relaunched process is the one that swaps the files in.
+ */
+ipcMain.handle('restart-app', () => {
+  app.relaunch();
+  app.quit();
+});
+
+/**
+ * What is waiting to be applied, so the Settings page can say "restart to
+ * finish" on arrival rather than only after the user presses the button.
+ */
+ipcMain.handle('get-staged-update', () => readStagedVersion());
 
 // Returns true the very first time it's called for this install, false forever
 // after. State is persisted to a small JSON file in userData so it survives app

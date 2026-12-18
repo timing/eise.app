@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 /**
  * Desktop-app-only state.
@@ -65,6 +65,49 @@ function isOutdatedDesktopShell() {
 }
 
 /**
+ * `?electron=1` renders the desktop-only UI in an ordinary browser, so the
+ * header's Desktop settings link and the Settings page can be looked at
+ * without `npm run electron:dev` — which runs `nuxt generate` and takes the
+ * dev server's .nuxt with it (see CLAUDE.md).
+ *
+ * It sticks in sessionStorage for the tab, because the menu link navigates to
+ * /settings/ without carrying the query along. `?electron=0` clears it.
+ *
+ * Deliberately NOT folded into isElectron: that one is read by analytics
+ * (`is_electron`) and by the FFmpeg error copy, and a preview flag leaking
+ * there would file phantom desktop sessions in the beacon. Preview is a view
+ * concern only, which is what desktopView below is for.
+ */
+const PREVIEW_KEY = 'eise-desktop-preview';
+const desktopPreview = ref(false);
+
+function readPreviewFlag() {
+	try {
+		const param = new URLSearchParams(window.location.search).get('electron');
+		if (param === '1') {
+			sessionStorage.setItem(PREVIEW_KEY, '1');
+			return true;
+		}
+		if (param === '0') {
+			sessionStorage.removeItem(PREVIEW_KEY);
+			return false;
+		}
+		return sessionStorage.getItem(PREVIEW_KEY) === '1';
+	} catch {
+		// Private mode can throw on sessionStorage. The query param alone still
+		// works for the page it was typed on.
+		return new URLSearchParams(window.location.search).get('electron') === '1';
+	}
+}
+
+/**
+ * Show the desktop-only UI: a real shell, or a browser previewing it.
+ * Use this for rendering decisions, isElectron for anything a user's data or
+ * analytics depends on.
+ */
+const desktopView = computed(() => isElectron.value || desktopPreview.value);
+
+/**
  * Safe to call more than once, and safe during SSR/prerender, where it is a
  * no-op — callers are in onMounted, but the generate step runs the same code
  * with no window.
@@ -73,6 +116,7 @@ let versionProbeStarted = false;
 function hydrateDesktopSettings() {
 	if (typeof window === 'undefined') return;
 	isElectron.value = !!window.electronAPI;
+	desktopPreview.value = !isElectron.value && readPreviewFlag();
 	// Both the layout and FileUploader call this on mount, so without the guard
 	// the IPC round-trip fires twice.
 	if (!isElectron.value || versionProbeStarted) return;
@@ -88,6 +132,8 @@ function hydrateDesktopSettings() {
 export function useDesktopSettings() {
 	return {
 		isElectron,
+		desktopPreview,
+		desktopView,
 		appVersion,
 		hydrateDesktopSettings,
 		isOutdatedDesktopShell,

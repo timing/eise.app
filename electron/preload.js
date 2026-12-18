@@ -16,6 +16,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onUpdateReady: (cb) => {
     ipcRenderer.on('update-ready', () => cb());
   },
+  // Update controls for the Settings page. A web bundle can self-update past
+  // the shell it runs in, so the renderer must feature-detect these rather
+  // than assume they exist: an installer from before this shipped has no
+  // handler for them.
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  getStagedUpdate: () => ipcRenderer.invoke('get-staged-update'),
+  restartApp: () => ipcRenderer.invoke('restart-app'),
   startPowerSaveBlocker: () => ipcRenderer.invoke('power-save-blocker-start'),
   stopPowerSaveBlocker: () => ipcRenderer.invoke('power-save-blocker-stop'),
   getPlatformInfo: () => ipcRenderer.invoke('get-platform-info'),

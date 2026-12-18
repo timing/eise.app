@@ -20,6 +20,20 @@ function getUpdatePaths() {
 }
 
 /**
+ * Version of an update that is downloaded and waiting for the next launch,
+ * or null when nothing is staged. The marker file holds the version string,
+ * and is only written once every file has landed and verified.
+ */
+function readStagedVersion() {
+  const { readyMarker } = getUpdatePaths();
+  try {
+    return fs.readFileSync(readyMarker, 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Apply a pending update atomically. Called on app launch BEFORE creating the window.
  */
 function applyPendingUpdate() {
@@ -157,13 +171,42 @@ async function copyDir(src, dst) {
 
 /**
  * Check for updates and download if available.
+ *
+ * Resolves to one of:
+ *   { status: 'offline' }                     could not reach eise.app
+ *   { status: 'up-to-date', version }         running the latest web release
+ *   { status: 'ready', version }              downloaded, waiting for a restart
+ *   { status: 'failed', reason }              something was downloaded wrong
+ *
+ * Only one check runs at a time. The periodic checker and the Settings button
+ * share one staging directory, and the first thing a download does is delete
+ * it, so two overlapping runs would have one wiping the other's files
+ * mid-write.
  */
-async function checkAndDownload(win, appFilesDir) {
+let inFlightCheck = null;
+
+function checkAndDownload(win, appFilesDir) {
+  if (!inFlightCheck) {
+    inFlightCheck = runCheck(win, appFilesDir).finally(() => { inFlightCheck = null; });
+  }
+  return inFlightCheck;
+}
+
+async function runCheck(win, appFilesDir) {
   const remote = await fetchRemoteManifest();
-  if (!remote) return;
+  if (!remote) return { status: 'offline' };
+
+  // An update for this exact version may already be sitting in staging from an
+  // earlier check. Calling that up to date would be a lie (it is not running
+  // yet) and downloading it again would be waste.
+  if (readStagedVersion() === remote.version) {
+    return { status: 'ready', version: remote.version };
+  }
 
   const local = await readLocalManifest(appFilesDir);
-  if (local && local.version === remote.version) return;
+  if (local && local.version === remote.version) {
+    return { status: 'up-to-date', version: remote.version };
+  }
 
   console.log(`Update available: ${local?.version || 'none'} → ${remote.version}`);
 
@@ -180,7 +223,7 @@ async function checkAndDownload(win, appFilesDir) {
 
   if (changedFiles.length === 0 && removedFiles.length === 0) {
     // Only version timestamp changed, no actual file changes
-    return;
+    return { status: 'up-to-date', version: remote.version };
   }
 
   console.log(`Downloading ${changedFiles.length} changed files, removing ${removedFiles.length}`);
@@ -214,7 +257,7 @@ async function checkAndDownload(win, appFilesDir) {
   if (failed > 0) {
     console.error(`${failed}/${changedFiles.length} downloads failed, aborting update`);
     try { await fsp.rm(staging, { recursive: true, force: true }); } catch {}
-    return;
+    return { status: 'failed', reason: `${failed} of ${changedFiles.length} files failed to download` };
   }
 
   // Remove files that no longer exist in remote
@@ -237,6 +280,8 @@ async function checkAndDownload(win, appFilesDir) {
   if (win && !win.isDestroyed()) {
     win.webContents.send('update-ready');
   }
+
+  return { status: 'ready', version: remote.version };
 }
 
 /**
@@ -256,4 +301,4 @@ function startUpdateChecker(win, appFilesDir) {
   }, CHECK_INTERVAL);
 }
 
-module.exports = { applyPendingUpdate, startUpdateChecker };
+module.exports = { applyPendingUpdate, startUpdateChecker, checkAndDownload, readStagedVersion };
