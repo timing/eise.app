@@ -934,5 +934,100 @@ export function createAnalyticsAdminRoutes({ db }) {
     return c.json({ job_id: jobId, session_info, items });
   });
 
+  // Desktop app health, for the eise-electron site. Answers one question the
+  // web stats cannot: is the self-updater actually reaching installs?
+  //
+  // electron_launch carries the running web release (content_version) and the
+  // installer build (app_version) on every launch, keyed by the shell's stable
+  // install id in user_id. That is enough to see adoption and, more usefully,
+  // the installs stuck behind it — which is how a six-week updater outage
+  // could have been spotted on day one had anyone queried it.
+  app.get('/desktop', async c => {
+    const site = siteId(c) || 'eise-electron';
+    const { from, to } = parseRange(c);
+    const inc = includeAdmin(c);
+    const incBots = includeBots(c);
+    const bucketMs = c.req.query('bucket') === 'hour' ? 3600000 : 86400000;
+
+    const guard = `AND (? = 1 OR COALESCE(role, '') != 'admin') AND (? = 1 OR bot IS NULL)`;
+    const guardArgs = [inc, incBots];
+
+    // One row per bucket per event, pivoted client-side. Distinct user_id is
+    // installs rather than launches: a machine opened five times is one.
+    const daily = await db.execute({
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               event_name,
+               COUNT(*) AS count,
+               COUNT(DISTINCT user_id) AS installs
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          AND event_name IN ('electron_launch', 'electron_first_launch',
+                             'electron_update_applied', 'electron_update_ready',
+                             'electron_update_failed')
+          ${guard}
+        GROUP BY bucket_ts, event_name
+        ORDER BY bucket_ts ASC
+      `,
+      args: [site, from, to, ...guardArgs],
+    });
+
+    // What each install is RUNNING, taken from its most recent launch in the
+    // range. Counting every launch instead would let one busy machine look
+    // like a whole version cohort.
+    const latestPerInstall = `
+      SELECT user_id,
+             json_extract(props_json, '$.content_version') AS content_version,
+             json_extract(props_json, '$.app_version')     AS app_version,
+             json_extract(props_json, '$.platform')        AS platform,
+             json_extract(props_json, '$.arch')            AS arch,
+             ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY ts DESC) AS rn
+      FROM events
+      WHERE site_id = ? AND event_name = 'electron_launch'
+        AND ts >= ? AND ts < ? AND user_id IS NOT NULL
+        ${guard}
+    `;
+
+    const releases = await db.execute({
+      sql: `
+        SELECT content_version, app_version, platform, arch, COUNT(*) AS installs
+        FROM (${latestPerInstall})
+        WHERE rn = 1
+        GROUP BY content_version, app_version, platform, arch
+        ORDER BY installs DESC
+        LIMIT 200
+      `,
+      args: [site, from, to, ...guardArgs],
+    });
+
+    // Why an update could not be downloaded, newest first. Before these
+    // existed the only symptom was an install that silently never moved.
+    const failures = await db.execute({
+      sql: `
+        SELECT ts,
+               json_extract(props_json, '$.reason')          AS reason,
+               json_extract(props_json, '$.app_version')     AS app_version,
+               json_extract(props_json, '$.content_version') AS content_version,
+               json_extract(props_json, '$.platform')        AS platform
+        FROM events
+        WHERE site_id = ? AND event_name = 'electron_update_failed'
+          AND ts >= ? AND ts < ?
+          ${guard}
+        ORDER BY ts DESC
+        LIMIT ?
+      `,
+      args: [site, from, to, ...guardArgs, limitArg(c, 50)],
+    });
+
+    return c.json({
+      site_id: site,
+      range: { from, to },
+      bucket_ms: bucketMs,
+      daily: daily.rows,
+      releases: releases.rows,
+      failures: failures.rows,
+    });
+  });
+
   return app;
 }

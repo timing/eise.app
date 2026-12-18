@@ -305,6 +305,9 @@ ipcMain.handle('get-platform-info', () => {
     // the web bundle the shell actually runs after a self-update.
     content_version: manifest?.version || null,
     content_commit: manifest?.commit || null,
+    // Set only on the launch that applied an update, so the renderer can emit
+    // one electron_update_applied for it and nothing on ordinary launches.
+    applied_update: appliedUpdate,
     electron_version: process.versions.electron,
     chrome_version: process.versions.chrome,
   };
@@ -376,9 +379,14 @@ ipcMain.handle('power-save-blocker-stop', () => {
   powerSaveBlockerId = null;
 });
 
+// Which release this launch swapped in, if any. Read once at startup and
+// handed to the renderer with the platform info, because the apply happens
+// before any window exists and is otherwise invisible to analytics.
+let appliedUpdate = null;
+
 app.whenReady().then(() => {
   // Apply any pending update before creating the window
-  applyPendingUpdate();
+  appliedUpdate = applyPendingUpdate();
 
   const appFilesDir = getAppFilesDir();
   console.log('Serving app from:', appFilesDir);

@@ -38,14 +38,18 @@ function readStagedVersion() {
  */
 function applyPendingUpdate() {
   const { appFiles, staging, backup, readyMarker } = getUpdatePaths();
+  // Read before the swap: the marker is inside staging and is gone afterwards.
+  // Returned so the launch can report WHICH release it just started running,
+  // which is the only moment an update is observable from the renderer.
+  const applying = readStagedVersion();
 
   // Clean up incomplete staging (no .ready marker)
   if (fs.existsSync(staging) && !fs.existsSync(readyMarker)) {
     try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}
-    return;
+    return null;
   }
 
-  if (!fs.existsSync(readyMarker)) return;
+  if (!fs.existsSync(readyMarker)) return null;
 
   console.log('Applying pending update...');
   try {
@@ -62,6 +66,7 @@ function applyPendingUpdate() {
     // Clean up backup
     try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
     console.log('Update applied successfully');
+    return applying;
   } catch (err) {
     console.error('Update swap failed, rolling back:', err.message);
     // Rollback: restore backup if app-files is missing
@@ -70,6 +75,7 @@ function applyPendingUpdate() {
     }
     // Clean up failed staging
     try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}
+    return null;
   }
 }
 
@@ -288,17 +294,26 @@ async function runCheck(win, appFilesDir) {
  * Start the background update checker.
  */
 function startUpdateChecker(win, appFilesDir) {
-  // Initial check
-  checkAndDownload(win, appFilesDir).catch(err => {
-    console.error('Update check failed:', err.message);
-  });
-
-  // Periodic checks
-  setInterval(() => {
-    checkAndDownload(win, appFilesDir).catch(err => {
+  // A failed background check used to reach nobody: console.error goes nowhere
+  // a packaged app can show, and the main process sends no telemetry. That is
+  // how a manifest ordering bug ended auto-updating for every install between
+  // 2026-11-06 and 2026-12-18 without a single report. Hand failures to the
+  // renderer, which does have a beacon.
+  const report = (result) => {
+    if (result?.status !== 'failed') return;
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('update-failed', { reason: result.reason || 'unknown' });
+    }
+  };
+  const run = () => checkAndDownload(win, appFilesDir)
+    .then(report)
+    .catch(err => {
       console.error('Update check failed:', err.message);
+      report({ status: 'failed', reason: err.message });
     });
-  }, CHECK_INTERVAL);
+
+  run();
+  setInterval(run, CHECK_INTERVAL);
 }
 
 module.exports = { applyPendingUpdate, startUpdateChecker, checkAndDownload, readStagedVersion };

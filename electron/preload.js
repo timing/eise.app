@@ -16,6 +16,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onUpdateReady: (cb) => {
     ipcRenderer.on('update-ready', () => cb());
   },
+  // A background update that could not be downloaded. Nothing used to hear
+  // about these, which is why a six-week outage went unreported.
+  onUpdateFailed: (cb) => {
+    ipcRenderer.on('update-failed', (_event, info) => cb(info));
+  },
   // Update controls for the Settings page. A web bundle can self-update past
   // the shell it runs in, so the renderer must feature-detect these rather
   // than assume they exist: an installer from before this shipped has no

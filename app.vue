@@ -436,6 +436,21 @@ onMounted(async () => {
 			track('electron_launch', info);
 			const isFirst = await window.electronAPI.consumeFirstLaunch();
 			if (isFirst) track('electron_first_launch', info);
+
+			// The three moments of a self-update, none of which were visible
+			// before: staged, applied on the launch after, or never downloaded
+			// at all. The last one is the one that matters — a permanent abort
+			// and "nothing to do" look identical from outside, which is how
+			// auto-updating stayed broken from 2026-11-06 to 2026-12-18.
+			if (info.applied_update) {
+				track('electron_update_applied', { ...info, applied_update: info.applied_update });
+			}
+			window.electronAPI.onUpdateReady?.(() => {
+				track('electron_update_ready', info);
+			});
+			window.electronAPI.onUpdateFailed?.((failure) => {
+				track('electron_update_failed', { ...info, reason: String(failure?.reason || 'unknown').slice(0, 200) });
+			});
 		} catch (e) {
 			console.warn('electron launch tracking failed:', e);
 		}
