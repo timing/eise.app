@@ -1,44 +1,22 @@
-import { createHash } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { join, relative, posix } from 'node:path';
+// Writes dist/version.json: the manifest the Electron auto-updater downloads
+// against. Must run LAST in `postgenerate`, after every step that touches dist.
+//
+// It has to be last because the updater verifies each file's sha256 against
+// this manifest and aborts the entire update if one disagrees. Any step that
+// rewrites a file afterwards therefore publishes a manifest describing bytes
+// the server never serves, and the update fails forever rather than loudly:
+// generate-markdown-routes.mjs injecting a 60-byte <link rel="alternate"> into
+// every page did exactly that from 2026-11-06 until it was found six weeks
+// later, with no install updating in between.
+//
+// scripts/verify-version-manifest.mjs re-checks the written manifest against
+// dist and fails the build if this ordering is ever broken again.
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { hashDist } from './lib/dist-manifest.mjs';
 
 const outputDir = join(process.cwd(), 'dist');
-
-async function hashFile(filePath) {
-  const data = await readFile(filePath);
-  return createHash('sha256').update(data).digest('hex');
-}
-
-const IGNORE = new Set(['.DS_Store', 'Thumbs.db']);
-
-// Cloudflare Pages consumes these at deploy time and never serves them (they 404
-// on eise.app). Listing them in the manifest makes the Electron updater try to
-// download them, fail the hash check and abort every update. Keep them out.
-const CF_ONLY = new Set(['_headers', '_redirects', '_routes.json']);
-
-async function walk(dir) {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    if (IGNORE.has(entry.name)) continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...await walk(full));
-    } else {
-      files.push(full);
-    }
-  }
-  return files;
-}
-
-const allFiles = await walk(outputDir);
-const files = {};
-
-for (const filePath of allFiles) {
-  const rel = posix.join(...relative(outputDir, filePath).split(/[\\/]/));
-  if (CF_ONLY.has(rel)) continue;
-  files[rel] = await hashFile(filePath);
-}
+const files = await hashDist(outputDir);
 
 // Cloudflare Pages exposes the deployed commit; the desktop About panel shows it
 // next to the release date so a running install can be tied back to a build.
