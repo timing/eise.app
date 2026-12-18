@@ -38,6 +38,10 @@ const expected = flag('expect', 'post-processor');
 const percentage = flag('percentage', null);
 const origin = flag('origin', 'http://localhost:3000');
 const headed = argv.includes('--headed') && argv.splice(argv.indexOf('--headed'), 1);
+// --no-gpu drops the WebGPU launch flags, so navigator.gpu exists but
+// requestAdapter() returns null: the same no_adapter state a Chrome on Linux
+// without Vulkan reports, and the one behind the "can't access the GPU" card.
+const noGpu = argv.includes('--no-gpu') && argv.splice(argv.indexOf('--no-gpu'), 1);
 const timeoutMs = Number(flag('timeout', '600')) * 1000;
 const files = argv.map(f => path.resolve(f));
 
@@ -48,7 +52,7 @@ if (files.length === 0) {
 
 const browser = await chromium.launch({
     headless: !headed,
-    args: ['--enable-unsafe-webgpu', '--use-angle=metal', '--enable-features=Vulkan,WebGPU'],
+    args: noGpu ? [] : ['--enable-unsafe-webgpu', '--use-angle=metal', '--enable-features=Vulkan,WebGPU'],
 });
 const page = await browser.newPage();
 page.on('console', (m) => {
@@ -61,8 +65,14 @@ page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await 
 
 await page.goto(origin, { waitUntil: 'domcontentloaded' });
 
-const hasGpu = await page.evaluate(async () => !!(navigator.gpu && await navigator.gpu.requestAdapter()));
-if (!hasGpu) {
+const gpu = await page.evaluate(async () => ({
+    api: !!navigator.gpu,
+    adapter: !!(navigator.gpu && await navigator.gpu.requestAdapter().catch(() => null)),
+}));
+if (noGpu) {
+    console.log(`no-gpu run: navigator.gpu=${gpu.api}, adapter=${gpu.adapter}`);
+    if (gpu.adapter) console.log('  (warning: an adapter was still handed out, so this is not a faithful no-GPU run)');
+} else if (!gpu.adapter) {
     console.error('No WebGPU adapter in this browser. Nothing was tested.');
     await browser.close();
     process.exit(1);
@@ -123,6 +133,7 @@ while (Date.now() - started < timeoutMs) {
             url: location.pathname,
             error: visible('.error-message') ? document.querySelector('.error-message p')?.textContent?.trim() : null,
             dialog: visible('.batch-choice-dialog'),
+            webgpuDialog: visible('.webgpu-dialog'),
             colorProfile: visible('.thumbnails .thumbnail-wrapper'),
             quality: visible('.quality-selector, .threshold-controls'),
             cancelled: visible('.cancelled-message'),
@@ -132,6 +143,14 @@ while (Date.now() - started < timeoutMs) {
     if (state.caption && state.caption !== lastCaption) {
         lastCaption = state.caption;
         console.log(`  ${state.caption}`);
+    }
+    if (state.webgpuDialog) {
+        // No adapter: the app offers CPU instead of failing. Take it, the way
+        // a user staring at the dialog would.
+        console.log('  GPU unavailable dialog: continuing with CPU');
+        await page.click('.webgpu-dialog .continue-button');
+        await page.waitForTimeout(1000);
+        continue;
     }
     if (state.url.includes('post-processor')) { outcome = 'post-processor'; break; }
     if (state.error) { outcome = `error: ${state.error}`; break; }
