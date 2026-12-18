@@ -45,19 +45,14 @@
 					</template>
 				</dl>
 
+				<!-- A shell older than the update IPC gets the first line and nothing
+				     else: it still updates itself, and there is no button to explain. -->
 				<p class="panel-sub">
-					Eise auto-updates in the background, but you can also manually check for
-					updates now:
+					Eise auto-updates in the background<template v-if="hasUpdateApi">, but you
+					can also manually check for updates now:</template><template v-else>.</template>
 				</p>
 
-				<p v-if="!hasUpdateApi" class="panel-note">
-					This build is too old to check from here. It still updates on its own:
-					leave it running for a minute, then restart. If the web release below
-					does not change, get the latest build from
-					<NuxtLink to="/download/">the download page</NuxtLink>.
-				</p>
-
-				<template v-else>
+				<template v-if="hasUpdateApi">
 					<div class="update-row">
 						<button class="btn-secondary" :disabled="checking || restarting" @click="checkForUpdates">
 							Check for updates

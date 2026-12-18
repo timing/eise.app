@@ -138,7 +138,8 @@ await page.close();
 // 7. a shell too old to have the IPC must explain itself, not throw
 page = await open({ omitUpdateApi: true });
 const oldText = await text(page);
-check('old shell explains itself', oldText.includes('too old to check from here'), oldText);
+check('old shell says only that it auto-updates',
+    oldText.includes('Eise auto-updates in the background.') && !oldText.includes('manually check'), oldText);
 check('old shell offers no button', !(await page.$('button:has-text("Check for updates")')));
 await page.close();
 
