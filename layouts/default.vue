@@ -305,6 +305,7 @@ watch(() => route.path, () => {
 }
 
 .eise-tab {
+	position: relative;
 	display: inline-flex;
 	flex-direction: column;
 	align-items: center;
@@ -319,7 +320,7 @@ watch(() => route.path, () => {
 	font-size: 14px;
 	color: var(--eise-on-dark);
 	text-decoration: none;
-	transition: background 120ms ease, color 120ms ease;
+	transition: color 120ms ease;
 }
 /* Ghost copy at the bold weight reserves box width so switching to
    .is-active (font-weight 600) doesn't reflow the nav. */
@@ -332,15 +333,39 @@ watch(() => route.path, () => {
 	user-select: none;
 	pointer-events: none;
 }
+/* Gilt underline marks the current page. Deliberately NOT a filled pill: the
+   nav must not read as a button, because .eise-cta (Stack, Export, Buy me a
+   coffee) owns the filled-gilt look. Insets match the horizontal padding so
+   the rule is exactly as wide as the label. */
+.eise-tab::after {
+	content: '';
+	position: absolute;
+	left: 14px;
+	right: 14px;
+	bottom: 3px;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--eise-gilt);
+	opacity: 0;
+	transform: scaleX(0.4);
+	transition: opacity 140ms ease, transform 140ms ease;
+}
 .eise-tab:hover {
-	background: rgba(255, 255, 255, 0.07);
 	color: #ffffff;
+}
+.eise-tab:hover::after {
+	opacity: 0.4;
+	transform: none;
 }
 .eise-tab.is-active,
 .eise-tab.is-active:hover {
 	font-weight: 600;
-	color: var(--eise-ink);
-	background: var(--eise-gilt);
+	color: var(--eise-gilt-lt);
+}
+.eise-tab.is-active::after,
+.eise-tab.is-active:hover::after {
+	opacity: 1;
+	transform: none;
 }
 
 /* .eise-cta itself is global (app.vue) so pages can reuse the same button;
@@ -447,6 +472,11 @@ watch(() => route.path, () => {
 	.eise-tab {
 		padding: 6px 10px;
 		font-size: 13px;
+	}
+	.eise-tab::after {
+		left: 10px;
+		right: 10px;
+		bottom: 2px;
 	}
 }
 @media (max-width: 460px) {
