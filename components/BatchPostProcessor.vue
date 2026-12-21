@@ -92,6 +92,7 @@
 						Processed exports carry your current adjustments, so any stack you have not opened yet is processed first and that takes a moment each. Unprocessed exports are the stacks straight out of stacking, in 16-bit PNG.
 					</p>
 					<p v-if="exportStatus" class="batch-progress">{{ exportStatus }}</p>
+					<p v-else-if="lastExportNote" class="batch-progress is-done">{{ lastExportNote }}</p>
 				</div>
 			</template>
 
@@ -404,6 +405,15 @@ const exportStatus = computed(() => {
 	return '';
 });
 
+// Writing a handful of stacks into a folder can finish in well under a second,
+// so 'Exporting…' is gone before anyone has read it and nothing on screen says
+// the files exist. This line stays put until the next export replaces it.
+const lastExportNote = ref('');
+
+function formatExportTime(date) {
+	return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 // Select export directory using File System Access API
 async function selectExportDirectory() {
 	try {
@@ -443,6 +453,12 @@ async function exportAll(type) {
 	}
 
 	isExporting.value = true;
+	lastExportNote.value = '';
+	let written = 0;
+	// Remembered here because a revoked folder clears exportDirName before the
+	// note is written, and files already on disk still went somewhere.
+	let destination = null;
+	let stoppedEarly = false;
 
 	try {
 		for (let i = 0; i < props.results.length; i++) {
@@ -491,15 +507,18 @@ async function exportAll(type) {
 
 			if (exportDirHandle.value) {
 				// Write directly to selected directory
+				destination = exportDirHandle.value.name;
 				await writeToDirectory(exportDirHandle.value, filename, blob);
 			} else {
 				// Fallback to download
 				await downloadBlob(blob, filename);
 			}
+			written++;
 		}
 		console.log(`[Export] Completed exporting ${props.results.length} images`);
 	} catch (err) {
 		console.error('[Export] Failed:', err);
+		stoppedEarly = true;
 		// If directory access was revoked, clear the handle
 		if (err.name === 'NotAllowedError') {
 			exportDirHandle.value = null;
@@ -507,6 +526,14 @@ async function exportAll(type) {
 		}
 	} finally {
 		isExporting.value = false;
+		if (written > 0) {
+			const files = `${written} ${written === 1 ? 'file' : 'files'}`;
+			const at = formatExportTime(new Date());
+			const where = destination
+				? `Saved ${files} into ${destination} at ${at}`
+				: `Downloaded ${files} at ${at}`;
+			lastExportNote.value = stoppedEarly ? `${where}, then the export stopped early.` : where;
+		}
 	}
 }
 
@@ -1132,6 +1159,11 @@ watch(currentResult, (result) => {
 	font-size: 12px;
 	font-weight: 600;
 	color: var(--eise-gilt-lt);
+}
+/* The export is over, so this reads as a settled fact rather than as the
+   gilt-coloured progress it replaces. */
+.batch-progress.is-done {
+	color: var(--eise-body);
 }
 
 /* Frame rate, as the three speeds anyone actually picks. */
