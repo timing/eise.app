@@ -325,18 +325,29 @@ export function useProcessingState() {
         sourceColorProfile.value = profile || null;
     }
 
-    function setTrackingContext({ file_type, reader, gpu_enabled }) {
+    function setTrackingContext({ file_type, reader, gpu_enabled, codec, hw_accel }) {
         // initial_reader is sticky per job: whoever calls setTrackingContext first
         // owns it, and later fallback calls (mediabunny -> ffmpeg) only rewrite
         // `reader`. Lets analytics attribute silent/failed jobs to the real starting
         // reader instead of just the one active at terminal time.
         const prev = trackingContext.value;
-        trackingContext.value = {
+        const next = {
             file_type,
             reader,
             initial_reader: prev.initial_reader || reader,
             gpu_enabled,
         };
+        // codec / hw_accel describe the FILE, not whichever reader is active, so
+        // they are sticky for the same reason initial_reader is: the mediabunny ->
+        // ffmpeg rewrite must not erase what we learned during the probe. Omitted
+        // entirely when unknown rather than written as null, so non-video paths
+        // don't carry dead keys. Both reset with the rest of the context on the
+        // next job (see newStackJob / clearTrackingContext).
+        const stickyCodec = codec !== undefined ? codec : prev.codec;
+        const stickyHwAccel = hw_accel !== undefined ? hw_accel : prev.hw_accel;
+        if (stickyCodec !== undefined) next.codec = stickyCodec;
+        if (stickyHwAccel !== undefined) next.hw_accel = stickyHwAccel;
+        trackingContext.value = next;
     }
 
     function getTrackingContext() {

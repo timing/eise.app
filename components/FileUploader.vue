@@ -1910,7 +1910,18 @@ async function processFiles(files, options = {}) {
 
 			if (check.supported) {
 				addLog('Using Mediabunny + WebCodecs (lightweight decoder)');
-				setTrackingContext({ file_type: 'video', reader: 'mediabunny', gpu_enabled: effectiveUseGpu.value });
+				// codec + hw_accel come from the canHandle probe and are sticky in
+				// the tracking context, so they survive the mediabunny -> ffmpeg
+				// reader rewrite and land on stack_finished / stack_failed too.
+				// That is the whole point: we need to compare hw_accel against the
+				// fail_stage='decoder' outcomes it is supposed to predict.
+				setTrackingContext({
+					file_type: 'video',
+					reader: 'mediabunny',
+					gpu_enabled: effectiveUseGpu.value,
+					codec: check.codec ?? null,
+					hw_accel: check.hwAccelerated ?? null,
+				});
 				emit('processing-started');
 				stackStartEmitted = true;
 				eventBusEmit('start-loading', 'Opening video...');
@@ -2055,6 +2066,8 @@ async function processFiles(files, options = {}) {
 						to: 'aborted',
 						fail_stage: 'unsupported',
 						reason: `unsupported: ${String(check.reason || 'unknown').slice(0, 150)}`,
+						codec: check.codec ?? null,
+						hw_accel: check.hwAccelerated ?? null,
 						file_size_mb: +(fileToProcess.size / 1024 / 1024).toFixed(1),
 						is_mobile: true,
 					});
@@ -2086,6 +2099,8 @@ async function processFiles(files, options = {}) {
 					to: 'ffmpeg',
 					fail_stage: 'unsupported',
 					reason: `unsupported: ${String(check.reason || 'unknown').slice(0, 150)}`,
+					codec: check.codec ?? null,
+					hw_accel: check.hwAccelerated ?? null,
 					file_size_mb: +(fileToProcess.size / 1024 / 1024).toFixed(1),
 					is_mobile: isMobileDevice.value,
 				});

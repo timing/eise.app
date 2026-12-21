@@ -48,7 +48,7 @@ export function useMediabunnyReader() {
 	/**
 	 * Check if a video file can be handled by Mediabunny + WebCodecs
 	 * @param {File} file - Video file to check
-	 * @returns {Promise<{supported: boolean, reason?: string}>}
+	 * @returns {Promise<{supported: boolean, reason?: string, codec?: string, hwAccelerated?: boolean|null}>}
 	 */
 	async function canHandle(file) {
 		// Check WebCodecs availability
@@ -76,19 +76,51 @@ export function useMediabunnyReader() {
 
 			const codecString = decoderConfig?.codec || getWebCodecsCodecString(codec, track);
 			if (!codecString) {
-				return { supported: false, reason: `Unsupported codec: ${codec}` };
+				return { supported: false, reason: `Unsupported codec: ${codec}`, codec: codec || null };
 			}
 
-			const decoderSupport = await VideoDecoder.isConfigSupported({
+			const baseProbe = {
 				codec: codecString,
 				codedWidth: track.codedWidth,
 				codedHeight: track.codedHeight
-			});
+			};
+
+			const decoderSupport = await VideoDecoder.isConfigSupported(baseProbe);
 			if (!decoderSupport.supported) {
-				return { supported: false, reason: `WebCodecs cannot decode ${codec}` };
+				return { supported: false, reason: `WebCodecs cannot decode ${codec}`, codec: codecString, hwAccelerated: false };
 			}
 
-			return { supported: true };
+			// The probe above asks "can this be decoded AT ALL", which is true for
+			// a software decoder. That is why a software-decode crawl is only
+			// discovered 10-20s later, in Pass 1, as fail_stage='decoder' (294 of
+			// those in 30d, each ~3.6x slower end to end than a clean run).
+			//
+			// Asking again with hardwareAcceleration:'prefer-hardware' asks "can
+			// this be decoded FAST", which is the question we actually care about,
+			// in about a millisecond.
+			//
+			// DELIBERATELY NOT GATING ON THIS YET. Chrome treats the field as a
+			// hint and is deliberately vague about exposing hardware details
+			// (fingerprinting surface), so it can answer `true` and still fall
+			// back to software. Routing on an unverified signal would push people
+			// onto a 25MB wasm download for nothing. For now it only rides along
+			// as the `hw_accel` analytics prop so we can check it against real
+			// fail_stage='decoder' outcomes before trusting it.
+			let hwAccelerated = null;
+			try {
+				const hwProbe = await VideoDecoder.isConfigSupported({
+					...baseProbe,
+					hardwareAcceleration: 'prefer-hardware'
+				});
+				hwAccelerated = !!hwProbe?.supported;
+			} catch (_) {
+				// Older implementations reject the unknown field outright. Leave it
+				// null so analytics can tell "no hardware decoder" from "could not
+				// ask" — collapsing those to false would invent a signal.
+				hwAccelerated = null;
+			}
+
+			return { supported: true, codec: codecString, hwAccelerated };
 		} catch (err) {
 			console.warn('[Mediabunny] Probe failed:', err);
 			return { supported: false, reason: err.message };
