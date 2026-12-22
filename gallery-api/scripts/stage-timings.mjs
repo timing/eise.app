@@ -7,10 +7,10 @@
 // interval and bias that stage downward, which is the opposite of useful.
 //
 // Usage: cd gallery-api && node --env-file=.env scripts/stage-timings.mjs [days] [--os=Android]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const db = createClient({ url: process.env.ANALYTICS_DB_URL, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, a = []) => (await db.execute({ sql, args: a })).rows;
+const { db, q, qAll } = openAnalyticsDb();
+
 const argv = process.argv.slice(2);
 const days = Number(argv.find(a => /^\d+$/.test(a)) || 21);
 const opt = (n) => { const h = argv.find(a => a.startsWith(`--${n}=`)); return h ? h.slice(n.length + 3) : null; };

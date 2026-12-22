@@ -12,15 +12,12 @@
 //
 // Usage:
 //   cd gallery-api && node --env-file=.env scripts/reader-durations.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
-const db = createClient({ url, authToken: process.env.ANALYTICS_DB_TOKEN });
+const { db, q, qAll } = openAnalyticsDb();
 
 const days = Number(process.argv[2] || 30);
 const sinceMs = Date.now() - days * 86400_000;
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 
 const rows = await q(`
   SELECT

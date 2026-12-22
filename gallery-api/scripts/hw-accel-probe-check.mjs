@@ -18,12 +18,9 @@
 //
 // Usage:
 //   cd gallery-api && node --env-file=.env scripts/hw-accel-probe-check.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
-const db = createClient({ url, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
+const { db, q, qAll } = openAnalyticsDb();
 
 const days = Number(process.argv[2] || 14);
 const sinceMs = Date.now() - days * 86400_000;
@@ -132,6 +129,55 @@ for (const [k, v] of dBuckets) {
 }
 console.log(`  If false is not clearly slower than true here, hw_accel is NOT measuring`);
 console.log(`  decode speed, and routing on it would be unjustified.`);
+
+// The view that matters once hw_accel turns out to be mostly/entirely true:
+// which codecs are actually crawling? If the slow jobs are ordinary 8-bit
+// H.264 that the probe correctly calls hardware-decodable, then "software
+// decode" was never the mechanism and the error string's claim is simply
+// wrong — the decoder is stalling for some other reason.
+console.log(`\n=== decoder-slow rate by codec and OS (regardless of hw_accel) ===`);
+const perCodec = new Map();
+for (const r of withProp) {
+  const k = `${r.codec}|${r.os}|${label(r.hw)}`;
+  if (!perCodec.has(k)) perCodec.set(k, [0, 0]);
+  perCodec.get(k)[r.stage === 'decoder' ? 0 : 1]++;
+}
+console.log(`  ${'codec'.padEnd(18)} ${'os'.padEnd(9)} ${'probe'.padEnd(14)} ${'jobs'.padStart(5)}  decoder-slow`);
+for (const [k, b] of [...perCodec.entries()].sort((a, c) => (c[1][0] + c[1][1]) - (a[1][0] + a[1][1]))) {
+  const [codec, os, hw] = k.split('|');
+  const tot = b[0] + b[1];
+  console.log(`  ${codec.padEnd(18)} ${os.padEnd(9)} ${hw.padEnd(14)} ${String(tot).padStart(5)}  ${b[0]} (${(100 * b[0] / tot).toFixed(0)}%)`);
+}
+
+// An avc1 string is avc1.PPCCLL in hex: profile_idc, constraint flags,
+// level_idc. The LEVEL is the resolution/bitrate class (0x28 = 40 = L4.0 =
+// 1080p, 0x33 = 51 = L5.1 = 4K), and it is already in hand at probe time —
+// no new telemetry needed. HEVC strings carry a tier letter plus level
+// instead (L = Main tier, H = High tier = high bitrate).
+function levelOf(codec) {
+  const avc = /^avc1\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(codec || '');
+  if (avc) {
+    const lvl = parseInt(avc[3], 16);
+    return `H.264 L${Math.floor(lvl / 10)}.${lvl % 10}`;
+  }
+  const hev = /^he[vr]1\.[^.]*\.[^.]*\.([LH])(\d+)/i.exec(codec || '');
+  if (hev) {
+    const lvl = Math.round(Number(hev[2]) / 3);
+    return `HEVC ${hev[1] === 'H' ? 'High' : 'Main'} tier L${Math.floor(lvl / 10)}.${lvl % 10}`;
+  }
+  return codec || '?';
+}
+console.log(`\n=== decoder-slow rate by codec LEVEL (resolution/bitrate class) ===`);
+const perLevel = new Map();
+for (const r of withProp) {
+  const k = levelOf(r.codec);
+  if (!perLevel.has(k)) perLevel.set(k, [0, 0]);
+  perLevel.get(k)[r.stage === 'decoder' ? 0 : 1]++;
+}
+for (const [k, b] of [...perLevel.entries()].sort((a, c) => (c[1][0] + c[1][1]) - (a[1][0] + a[1][1]))) {
+  const tot = b[0] + b[1];
+  console.log(`  ${k.padEnd(26)} ${String(tot).padStart(4)} jobs   decoder-slow ${String(b[0]).padStart(3)}  ${(100 * b[0] / tot).toFixed(0).padStart(3)}%`);
+}
 
 console.log(`\n=== hw_accel=false by codec and OS (where a static rule would live) ===`);
 const byCodec = new Map();

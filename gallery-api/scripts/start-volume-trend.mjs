@@ -7,10 +7,10 @@
 // start (or per session) so the two cannot be confused.
 //
 // Usage: cd gallery-api && node --env-file=.env scripts/start-volume-trend.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const db = createClient({ url: process.env.ANALYTICS_DB_URL, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, a = []) => (await db.execute({ sql, args: a })).rows;
+const { db, q, qAll } = openAnalyticsDb();
+
 const days = Number(process.argv[2] || 28);
 const sinceMs = Date.now() - days * 864e5;
 const pct = (n, d) => d ? ((n / d) * 100).toFixed(1) + '%' : '-';

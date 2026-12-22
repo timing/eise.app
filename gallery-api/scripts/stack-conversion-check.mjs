@@ -34,13 +34,11 @@
 // Examples:
 //   node --env-file=.env scripts/stack-conversion-check.mjs 14 --os=macOS
 //   node --env-file=.env scripts/stack-conversion-check.mjs 21 --os=Windows --own-footage
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
+
+const { db, q, qAll } = openAnalyticsDb();
 import { terminalSql, fellBackSql, propOfSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
 import { twoProportionPValue, diffConfidenceInterval } from './lib/ab-config.mjs';
-
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
 
 const argv = process.argv.slice(2);
 const days = Number(argv.find(a => /^\d+$/.test(a)) || 14);
@@ -53,8 +51,6 @@ const fBrowser = opt('browser');
 const ownFootage = argv.includes('--own-footage');
 const SITE_ID = process.env.AB_SITE_ID || 'eise-prod';
 
-const db = createClient({ url, authToken });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 const pct = (n, t, d = 1) => (t ? ((n / t) * 100).toFixed(d) + '%' : '—');
 const pp = (x) => (x == null || !isFinite(x) ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + 'pp');
 

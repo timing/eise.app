@@ -1,14 +1,11 @@
 // Overall stack outcome by OS for own-footage jobs (all readers), last 30 days.
 // Numbers are % of stack_start attempts that terminated in each state.
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
+
+const { db, q, qAll } = openAnalyticsDb();
 import { terminalSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
 const days = Number(process.argv[2] || 30);
 const sinceMs = Date.now() - days * 24 * 60 * 60 * 1000;
-const db = createClient({ url, authToken });
-async function q(sql, args = []) { return (await db.execute({ sql, args })).rows; }
 function pct(n, total) { return total ? ((n / total) * 100).toFixed(1) + '%' : '—'; }
 
 const rows = await q(`

@@ -8,11 +8,11 @@
 // these numbers are NOT comparable with anything produced before 2026-12-10.
 //
 // Usage: cd gallery-api && node --env-file=.env scripts/completion-ledger.mjs [days] [--os=iOS]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
+
+const { db, q, qAll } = openAnalyticsDb();
 import { terminalSql, fellBackSql, propOfSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
 
-const db = createClient({ url: process.env.ANALYTICS_DB_URL, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 const argv = process.argv.slice(2);
 const days = Number(argv.find(a => /^\d+$/.test(a)) || 21);
 const opt = (n) => { const h = argv.find(a => a.startsWith(`--${n}=`)); return h ? h.slice(n.length + 3) : null; };
@@ -138,7 +138,6 @@ for (const [k, n] of [...steps].sort((a, b) => b[1] - a[1]).slice(0, 8)) {
 	console.log(`  ${String(k).padEnd(30)} ${String(n).padStart(5)}  ${pct(n, silent.length).padStart(7)}`);
 }
 
-
 // What abandonment actually is. 'pagehide' is the tab closing or navigating;
 // 'hidden' is backgrounding, which on mobile is usually the OS reclaiming the
 // tab rather than a deliberate exit. errors>0 means the run had already logged
@@ -161,7 +160,6 @@ if (abandoned.length) {
 	console.log('  last step before leaving:');
 	for (const [k, n] of tal(r => r.last_step || r.silent_last_step).slice(0, 6)) console.log(`    ${String(k).padEnd(28)} ${String(n).padStart(5)}  ${pct(n, abandoned.length).padStart(7)}`);
 }
-
 
 // Does going hidden actually kill a job, or do people just not come back?
 //

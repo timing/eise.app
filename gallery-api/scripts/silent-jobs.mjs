@@ -20,11 +20,9 @@
 //
 // Usage:
 //   cd gallery-api && node --env-file=.env scripts/silent-jobs.mjs [days] [--before-hour=N] [--include-samples]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
+const { db, q, qAll } = openAnalyticsDb();
 
 const argv = process.argv.slice(2);
 const days = Number(argv.find(a => /^\d+$/.test(a)) || 21);
@@ -34,8 +32,6 @@ const opt = (n) => { const h = argv.find(a => a.startsWith(`--${n}=`)); return h
 const beforeHour = opt('before-hour') !== null ? Number(opt('before-hour')) : null;
 const fOs = opt('os');
 
-const db = createClient({ url, authToken });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 const pct = (n, d) => d ? ((n / d) * 100).toFixed(1) + '%' : '-';
 
 const args = [sinceMs];

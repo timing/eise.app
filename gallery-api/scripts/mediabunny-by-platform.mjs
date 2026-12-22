@@ -6,20 +6,16 @@
 // ingest); never bucket from props.is_mobile — it's null on stack_start.
 //
 // Usage: cd gallery-api && node --env-file=.env scripts/mediabunny-by-platform.mjs [days]
-import { createClient } from '@libsql/client';
-import { terminalSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
+const { db, q, qAll } = openAnalyticsDb();
+import { terminalSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
 
 const days = Number(process.argv[2] || 7);
 const sinceMs = Date.now() - days * 24 * 60 * 60 * 1000;
 // Own-footage only by default. See mediabunny-outcomes.mjs for rationale.
 const includeSamples = process.argv.includes('--include-samples');
 
-const db = createClient({ url, authToken });
-async function q(sql, args = []) { return (await db.execute({ sql, args })).rows; }
 function pct(n, total) { return total ? ((n / total) * 100).toFixed(1) + '%' : '—'; }
 
 // One row per mediabunny stack_start with terminal-event + fallback flag +

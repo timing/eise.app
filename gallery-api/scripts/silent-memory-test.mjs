@@ -11,11 +11,11 @@
 // report. Treat it as evidence about Chromium desktop/Android, not about iOS.
 //
 // Usage: cd gallery-api && node --env-file=.env scripts/silent-memory-test.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
+
+const { db, q, qAll } = openAnalyticsDb();
 import { terminalSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
 
-const db = createClient({ url: process.env.ANALYTICS_DB_URL, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 const days = Number(process.argv[2] || 21);
 const sinceMs = Date.now() - days * 864e5;
 const pct = (n, d) => d ? ((n / d) * 100).toFixed(1) + '%' : '-';

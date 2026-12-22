@@ -22,12 +22,10 @@
 // Examples:
 //   node --env-file=.env scripts/stack-daily-trend.mjs 21 --os=Android --reader=mediabunny --file-type=video
 //   node --env-file=.env scripts/stack-daily-trend.mjs 30 --os=iOS
-import { createClient } from '@libsql/client';
-import { terminalSql, fellBackSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
+const { db, q, qAll } = openAnalyticsDb();
+import { terminalSql, fellBackSql, JOB_ID_COL } from './lib/stack-outcome.mjs';
 
 const argv = process.argv.slice(2);
 const days = Number(argv.find(a => /^\d+$/.test(a)) || 21);
@@ -46,8 +44,6 @@ const fReader = opt('reader'), fFileType = opt('file-type');
 // hour N (UTC, matching the date() bucket) so today is compared like for like.
 const beforeHour = opt('before-hour') !== null ? Number(opt('before-hour')) : null;
 
-const db = createClient({ url, authToken });
-async function q(sql, args = []) { return (await db.execute({ sql, args })).rows; }
 function pct(n, total) { return total ? ((n / total) * 100).toFixed(1) + '%' : '—'; }
 
 const ownFootageFilter = includeSamples ? '' : `

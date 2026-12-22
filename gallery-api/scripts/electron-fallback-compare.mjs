@@ -15,12 +15,9 @@
 //
 // Usage:
 //   cd gallery-api && node --env-file=.env scripts/electron-fallback-compare.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
-const db = createClient({ url, authToken: process.env.ANALYTICS_DB_TOKEN });
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
+const { db, q, qAll } = openAnalyticsDb();
 
 const days = Number(process.argv[2] || 30);
 const FIX_TS = Date.parse('2026-12-10T00:00:00Z'); // day after the SAB flag release
