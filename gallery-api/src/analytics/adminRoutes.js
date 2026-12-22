@@ -308,6 +308,23 @@ export function createAnalyticsAdminRoutes({ db }) {
     const botFilter = `AND (? = 1 OR bot IS NULL)`;
     const baseArgs = [site, from, to, inc, incBots, ...osF.args, ...pathF.args];
 
+    // The three table panels (pages, referrers, custom events) are the
+    // expensive two-thirds of this endpoint and are not what the page is
+    // usually opened for, so they can be fetched separately and arrive late.
+    //
+    // The custom-events one is the worst of the batch by a wide margin:
+    // `event_name != 'pageview'` is an inequality, so it cannot use
+    // idx_events_site_event_ts at all and falls back to scanning the whole
+    // site+time range. Measured 2026-12-22 over 30 days: it walks 235,443
+    // rows of which 143,041 are stack_ping, for a p50 of 894ms against
+    // ~130-170ms for the pageview-only queries.
+    //
+    // `part` is optional and defaults to everything, so existing callers and
+    // bookmarked URLs keep working unchanged.
+    const part = c.req.query('part') || 'all';
+    const wantPrimary = part === 'all' || part === 'primary';
+    const wantSecondary = part === 'all' || part === 'secondary';
+
     const stmts = [
       // 0 - daily
       { sql: `SELECT DATE(ts/1000, 'unixepoch') AS day, COUNT(*) AS pageviews,
@@ -380,27 +397,43 @@ export function createAnalyticsAdminRoutes({ db }) {
       });
     }
 
-    const results = await db.batch(stmts, 'read');
-    const totals = results[1].rows[0] || { pageviews: 0, sessions: 0, admin_pageviews: 0 };
-    totals.returning = Number(results[5].rows[0]?.returning_count) || 0;
-    return c.json({
+    // Positions in `stmts` as built above. Keep in sync if the order changes.
+    const PRIMARY = [0, 1, 5, 6, 7, 8, 9];
+    const SECONDARY = [2, 3, 4];
+    const wanted = [
+      ...(wantPrimary ? PRIMARY : []),
+      ...(wantSecondary ? SECONDARY : []),
+    ].sort((a, b) => a - b);
+
+    const batched = await db.batch(wanted.map(i => stmts[i]), 'read');
+    // Map back to original indices so the reads below stay readable.
+    const results = {};
+    wanted.forEach((orig, i) => { results[orig] = batched[i]; });
+    const rows = (i) => results[i]?.rows ?? [];
+
+    const body = {
       range: { from, to },
       include_admin: !!inc,
       include_bots: !!incBots,
       os: os || null,
       path: pathValue(c),
-      days: results[0].rows,
-      totals,
-      pages: results[2].rows,
-      referrers: results[3].rows,
-      events: results[4].rows,
-      breakdowns: {
-        country: results[6].rows,
-        device: results[7].rows,
-        os: results[8].rows,
-        browser: results[9].rows,
-      },
-    });
+      part,
+    };
+    if (wantPrimary) {
+      const totals = results[1].rows[0] || { pageviews: 0, sessions: 0, admin_pageviews: 0 };
+      totals.returning = Number(results[5].rows[0]?.returning_count) || 0;
+      body.days = rows(0);
+      body.totals = totals;
+      body.breakdowns = {
+        country: rows(6), device: rows(7), os: rows(8), browser: rows(9),
+      };
+    }
+    if (wantSecondary) {
+      body.pages = rows(2);
+      body.referrers = rows(3);
+      body.events = rows(4);
+    }
+    return c.json(body);
   });
 
   app.get('/events', async c => {
