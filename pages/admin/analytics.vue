@@ -324,6 +324,14 @@
 			</div>
 		</section>
 
+		<section v-if="tablesLoading && !pages.length && !referrers.length && !events.length">
+			<div class="chart-loading">Loading tables…</div>
+		</section>
+
+		<section v-if="tablesError">
+			<p class="section-hint">Tables failed to load: {{ tablesError }}</p>
+		</section>
+
 		<section v-if="pages.length || pathFilter">
 			<h3>Top pages</h3>
 			<p class="section-hint">
@@ -518,7 +526,7 @@
 			</table>
 		</section>
 
-		<div v-if="!loading && summary && !summary.days.length && !pages.length && !referrers.length && !events.length"
+		<div v-if="!loading && !tablesLoading && summary && !summary.days.length && !pages.length && !referrers.length && !events.length"
 			class="admin-msg">
 			No analytics data in this range yet.
 		</div>
@@ -610,7 +618,12 @@ function money(v) {
 }
 
 const loading = ref(false);
+// The three table panels load on a second request. They are the expensive
+// two-thirds of /dashboard and are not what this page is usually opened for,
+// so the chart and the stat tiles are not made to wait for them.
+const tablesLoading = ref(false);
 const error = ref('');
+const tablesError = ref('');
 
 const live = ref(null);
 const LIVE_INTERVAL_MS = 15000;
@@ -990,6 +1003,7 @@ async function fetchAll() {
 	if (!siteId.value) return;
 	loading.value = true;
 	error.value = '';
+	tablesError.value = '';
 	refUrls.value = {};
 	expandedEvent.value = null;
 	eventDetail.value = [];
@@ -998,23 +1012,15 @@ async function fetchAll() {
 		// Its own request rather than another field on /dashboard: the poll is a
 		// temporary panel, and a failure to read it must not blank the whole page.
 		const [d, poll] = await Promise.all([
-			apiGet('/admin/analytics/dashboard', { limit: '50' }),
+			apiGet('/admin/analytics/dashboard', { limit: '50', part: 'primary' }),
 			apiGet('/admin/analytics/price-poll').catch(() => EMPTY_POLL),
 		]);
 		pricePoll.value = poll?.totals ? poll : EMPTY_POLL;
 		summary.value = { range: d.range, include_admin: d.include_admin, totals: d.totals, days: d.days };
-		pages.value = d.pages || [];
-		if (!pathFilter.value) pathOptions.value = (d.pages || []).map(p => p.path).filter(Boolean);
-		referrers.value = d.referrers || [];
-		events.value = d.events || [];
 		breakdowns.value = d.breakdowns || { country: [], device: [], os: [], browser: [] };
 
-		if (chartMetric.value.startsWith('event:')) {
-			const wanted = chartMetric.value.slice(6);
-			if (!events.value.some(e => e.event_name === wanted)) {
-				chartMetric.value = 'pageviews';
-			}
-		}
+		// Deliberately not awaited: the tables fill in behind the chart.
+		fetchTables();
 		await fetchChart();
 		await nextTick();
 		measureChart();
@@ -1022,6 +1028,40 @@ async function fetchAll() {
 		error.value = err.message;
 	} finally {
 		loading.value = false;
+	}
+}
+
+// Top pages, Top referrers and Custom events. Separate from the primary
+// request because they are the slow part: the custom-events query cannot use
+// the event_name index (it filters with !=) and walks every event in the
+// window, stack_ping included -- 235k rows over 30 days against 25k for the
+// pageview-only queries.
+//
+// A failure here must leave the chart and totals standing, so it sets its own
+// error rather than the page-level one.
+async function fetchTables() {
+	if (!siteId.value) return;
+	tablesLoading.value = true;
+	try {
+		const d = await apiGet('/admin/analytics/dashboard', { limit: '50', part: 'secondary' });
+		pages.value = d.pages || [];
+		if (!pathFilter.value) pathOptions.value = (d.pages || []).map(p => p.path).filter(Boolean);
+		referrers.value = d.referrers || [];
+		events.value = d.events || [];
+
+		// The chart can be pointed at a custom event, so this check has to wait
+		// until the event list has actually arrived.
+		if (chartMetric.value.startsWith('event:')) {
+			const wanted = chartMetric.value.slice(6);
+			if (!events.value.some(e => e.event_name === wanted)) {
+				chartMetric.value = 'pageviews';
+				await fetchChart();
+			}
+		}
+	} catch (err) {
+		tablesError.value = err.message;
+	} finally {
+		tablesLoading.value = false;
 	}
 }
 
