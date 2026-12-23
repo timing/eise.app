@@ -231,7 +231,10 @@ export function useMediabunnyReader() {
 		let decoder1 = null;
 		let decoder2 = null;
 		let cpuWorkers = [];
-		const rawSamples = [];      // Pass 1 in-flight VideoFrames
+		// Pass 1 samples, as CONVERTED RGBA ({ data, index }) — not open
+		// VideoFrames. See the Pass 1 output callback for why holding frames
+		// here was the bug rather than the simplification it looked like.
+		const rawSamples = [];
 		let currentBatch = [];      // Pass 2 in-flight VideoFrames
 
 		try {
@@ -403,16 +406,56 @@ export function useMediabunnyReader() {
 			const SAMPLE_SIZE = maxFrames > 0
 				? Math.max(2, Math.min(50, Math.ceil(maxFrames / 10)))
 				: 50;
-			// rawSamples is hoisted above the outer try for cleanup on error paths
+			// rawSamples is hoisted above the outer try so the error path can see
+			// whatever Pass 1 managed to collect.
 			let pass1Count = 0;
+
+			// Decoded-frame count, incremented SYNCHRONOUSLY as frames arrive.
+			// The throughput probe, both timeout messages and the rate
+			// calculation below all gate on "how fast is the decoder going",
+			// which is a question about decode, not about the async RGBA copy
+			// that follows it. rawSamples.length used to answer both because
+			// they were the same thing; now that conversion is async, reading
+			// rawSamples.length there would silently measure conversion too and
+			// tighten every gate.
+			let pass1Decoded = 0;
+			// In-flight RGBA conversions, same bookkeeping as Pass 2: WebCodecs
+			// discards any promise the output callback returns, so flush() can
+			// resolve while copies are still running.
+			const pass1Conversions = new Set();
+			// Copy failures get their OWN slot rather than reusing decoderError.
+			// The post-pass check below tags decoderError as 'copy' would be
+			// indistinguishable from a real decoder fault in analytics — and
+			// fail_stage='decoder' is the exact number this change is meant to
+			// move, so polluting it would hide whether the fix worked.
+			let pass1CopyError = null;
 
 			decoder1 = makeDecoder((frame) => {
 				if (cancelled) { frame.close(); return; }
 				initDims(frame);
-				// Every frame the decoder emits was requested — no reservoir
-				// sampling. Just keep it.
-				rawSamples.push({ frame, index: pass1Count });
-				pass1Count++;
+				const index = pass1Count++;
+				pass1Decoded++;
+				// Convert to RGBA and close the VideoFrame IMMEDIATELY rather
+				// than parking it in rawSamples until the pass ends. Holding all
+				// ~50 open pinned far more output surfaces than the hardware
+				// pool has slots (~10-16), so the decoder silently stopped
+				// producing and Pass 1 timed out as "too slow". 86% of Windows
+				// decoder-stage fallbacks froze at exactly 10-12 frames out,
+				// which is a pool limit, not a speed limit. Pass 2 already
+				// learned this — see the identical comment on decoder2.
+				const p = (async () => {
+					try {
+						const data = await videoFrameToRgba(frame, actualWidth, actualHeight);
+						frame.close();
+						rawSamples.push({ data, index });
+					} catch (e) {
+						try { frame.close(); } catch (_) {}
+						if (!pass1CopyError) pass1CopyError = e;
+					} finally {
+						pass1Conversions.delete(p);
+					}
+				})();
+				pass1Conversions.add(p);
 			});
 
 			decoderError = null;
@@ -492,10 +535,25 @@ export function useMediabunnyReader() {
 			let decodeAllResolved = false;
 			const decodeAll = (async () => {
 				for (let i = 0; i < keyPackets.length; i++) {
-					if (cancelled || decoderError) break;
+					if (cancelled || decoderError || pass1CopyError) break;
 					decoder1.decode(keyPackets[i].toEncodedVideoChunk());
+					// Closing frames in the output callback is only half the fix:
+					// videoFrameToRgba reads FROM the frame, so a frame stays
+					// pinned for the whole copy. Submitting all ~50 packets in
+					// one burst therefore still pins ~50 surfaces against a
+					// ~10-16 slot pool. Bound both queues, same shape as Pass 2's
+					// decodeQueueSize spin.
+					while (!cancelled && !decoderError && !pass1CopyError
+						&& (decoder1.decodeQueueSize > 3 || pass1Conversions.size > 4)) {
+						await new Promise((r) => setTimeout(r, 4));
+					}
 				}
 				await decoder1.flush();
+				// flush() waits for decode only, not for the async RGBA copies
+				// the output callback started. Drain them here so rawSamples is
+				// complete the moment decodeAll resolves — the total-budget race
+				// below treats that resolution as "Pass 1 finished".
+				if (pass1Conversions.size) await Promise.all([...pass1Conversions]);
 				decodeAllResolved = true;
 			})();
 			// If the throughput probe (below) rejects first, we bail out
@@ -509,7 +567,7 @@ export function useMediabunnyReader() {
 			const progressTicker = setInterval(() => {
 				emit('update-loading', {
 					progress: -1,
-					current: rawSamples.length,
+					current: pass1Decoded,
 					total: SAMPLE_SIZE,
 				});
 			}, 100);
@@ -517,13 +575,13 @@ export function useMediabunnyReader() {
 			const passStart = Date.now();
 			const probe = new Promise((resolve, reject) => {
 				const check = setInterval(() => {
-					if (rawSamples.length >= PROBE_REQUIRED_SAMPLES) {
+					if (pass1Decoded >= PROBE_REQUIRED_SAMPLES) {
 						clearInterval(check);
 						resolve();
 					} else if (Date.now() - passStart >= THROUGHPUT_PROBE_MS) {
 						clearInterval(check);
 						reject(new Error(
-							`Video decoder too slow — only ${rawSamples.length} keyframe(s) in ${Math.round((Date.now() - passStart) / 1000)}s. ` +
+							`Video decoder too slow — only ${pass1Decoded} keyframe(s) in ${Math.round((Date.now() - passStart) / 1000)}s. ` +
 							`This is usually a software-decode fallback for an unsupported hardware codec. Switching decoders.`
 						));
 					}
@@ -532,7 +590,7 @@ export function useMediabunnyReader() {
 			let totalDeadlineTimer = null;
 			const totalDeadline = new Promise((_, reject) => {
 				totalDeadlineTimer = setTimeout(() => reject(Object.assign(
-					new Error(`Video decoder too slow — only ${rawSamples.length}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s. Switching decoders.`),
+					new Error(`Video decoder too slow — only ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s. Switching decoders.`),
 					{ isTotalTimeout: true }
 				)), TOTAL_BUDGET_MS);
 			});
@@ -557,8 +615,8 @@ export function useMediabunnyReader() {
 				// signal. Skipping straight to ffmpeg saves that 12s wait.
 				if (err?.isTotalTimeout) {
 					const elapsedS = (Date.now() - passStart) / 1000;
-					const rate = elapsedS > 0 ? rawSamples.length / elapsedS : 0;
-					addLog(`Slow decoder: ${rawSamples.length}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s (${rate.toFixed(2)} kf/s). Falling back to ffmpeg — Pass 2 deadlocks on all observed slow-Pass-1 videos.`);
+					const rate = elapsedS > 0 ? pass1Decoded / elapsedS : 0;
+					addLog(`Slow decoder: ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s (${rate.toFixed(2)} kf/s). Falling back to ffmpeg — Pass 2 deadlocks on all observed slow-Pass-1 videos.`);
 					emit('stack-step', 'mediabunny_pass1_too_slow');
 				}
 				throw tagErr(err, 'decoder');
@@ -574,24 +632,24 @@ export function useMediabunnyReader() {
 			if (decoderError) {
 				throw tagErr(decoderError, 'decoder');
 			}
+			// Copy faults are reported separately from decoder faults: the
+			// output callback has no caller to throw to, so it parks the error
+			// and this is where it surfaces, with the same 'copy' tag the old
+			// post-pass Promise.all produced.
+			if (pass1CopyError) {
+				throw tagErr(pass1CopyError, 'copy');
+			}
 
 			// Funnel checkpoint: all requested keyframes decoded (or partial samples
 			// accepted after total-budget timeout with >= MIN_USABLE_SAMPLES).
 			emit('stack-step', 'mediabunny_decoded');
 
-			// Convert sampled VideoFrames to RGBA async (no canvas, preserves source bit depth)
-			let reservoir;
-			try {
-				reservoir = await Promise.all(
-					rawSamples.map(async ({ frame, index }) => {
-						const data = await videoFrameToRgba(frame, actualWidth, actualHeight);
-						frame.close();
-						return { data, index };
-					})
-				);
-			} catch (copyErr) {
-				throw tagErr(copyErr, 'copy');
-			}
+			// Already RGBA: the output callback converted and closed each frame as
+			// it arrived. Conversions finish out of order, so restore decode
+			// order — reservoir[0] seeds the limited-vs-full range detection
+			// below, and a random sample there would make that read arbitrary.
+			// Everything downstream treats the reservoir as an unordered set.
+			const reservoir = [...rawSamples].sort((a, b) => a.index - b.index);
 
 			// Funnel checkpoint: all sampled frames converted to RGBA. Everything
 			// past here is analysis, not decode/copy.
@@ -1511,7 +1569,9 @@ export function useMediabunnyReader() {
 			// paths, this is the only thing preventing GPU memory (undrained
 			// VideoFrames) and file handles (mediabunny Input) from
 			// accumulating across retries, which browsers throttle over time.
-			for (const s of rawSamples) { try { s.frame?.close(); } catch (_) {} }
+			// rawSamples holds converted RGBA, not frames — nothing to close.
+			// In-flight Pass 1 conversions close their own frame in the callback's
+			// catch/finally, which is the only path that can still hold one.
 			for (const s of currentBatch) { try { s.frame?.close(); } catch (_) {} }
 			try { decoder1?.close(); } catch (_) {}
 			try { decoder2?.close(); } catch (_) {}

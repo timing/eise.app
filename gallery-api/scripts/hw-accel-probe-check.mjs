@@ -31,6 +31,7 @@ const rows = await q(`
     COALESCE(json_extract(e.props_json,'$.codec'),'?') AS codec,
     COALESCE(ss.ua_os,'?') AS os,
     COALESCE(ss.ua_device,'?') AS device,
+    COALESCE(e.site_id,'?') AS site,
     COALESCE((
       SELECT json_extract(f.props_json,'$.fail_stage') FROM events f
       WHERE f.event_name='stack_reader_fallback' AND f.session_id=e.session_id
@@ -167,6 +168,63 @@ function levelOf(codec) {
   }
   return codec || '?';
 }
+console.log(`\n=== decoder-slow rate by OS ===`);
+const perOs2 = new Map();
+for (const r of withProp) {
+  if (!perOs2.has(r.os)) perOs2.set(r.os, [0, 0]);
+  perOs2.get(r.os)[r.stage === 'decoder' ? 0 : 1]++;
+}
+for (const [o, b] of [...perOs2.entries()].sort((a, c) => (c[1][0] + c[1][1]) - (a[1][0] + a[1][1]))) {
+  const tot = b[0] + b[1];
+  console.log(`  ${o.padEnd(10)} ${String(tot).padStart(4)} jobs   decoder-slow ${String(b[0]).padStart(3)}  ${(100 * b[0] / tot).toFixed(0).padStart(3)}%`);
+}
+
+// The cleanest control this dataset offers: hold the codec string fixed and
+// vary only the OS. Same profile, same level, same probe answer.
+// Electron beacons to its own site_id and bundles its OWN Chromium, pinned to
+// a version we control and launched with our own flags. So splitting Windows
+// by site separates two very different explanations:
+//   same rate  -> the fault is in Chromium/Windows media generally
+//   different  -> it is the user's Chrome install: its version, its GPU
+//                 blocklist entry, or a flag we happen to set in Electron
+console.log(`\n  Windows split by site (browser vs desktop app):`);
+const winSite = new Map();
+for (const r of withProp) {
+  if (r.os !== 'Windows') continue;
+  if (!winSite.has(r.site)) winSite.set(r.site, [0, 0]);
+  winSite.get(r.site)[r.stage === 'decoder' ? 0 : 1]++;
+}
+if (!winSite.size) console.log('    (no Windows rows yet)');
+for (const [site, b] of winSite) {
+  const tot = b[0] + b[1];
+  console.log(`    ${site.padEnd(16)} ${String(tot).padStart(4)} jobs   decoder-slow ${String(b[0]).padStart(3)}  ${(100 * b[0] / tot).toFixed(0).padStart(3)}%`);
+}
+console.log(`\n  Every OS by site, for context:`);
+const osSite = new Map();
+for (const r of withProp) {
+  const k = `${r.os}|${r.site}`;
+  if (!osSite.has(k)) osSite.set(k, [0, 0]);
+  osSite.get(k)[r.stage === 'decoder' ? 0 : 1]++;
+}
+for (const [k, b] of [...osSite.entries()].sort((a, c) => (c[1][0] + c[1][1]) - (a[1][0] + a[1][1]))) {
+  const [o, site] = k.split('|');
+  const tot = b[0] + b[1];
+  console.log(`    ${o.padEnd(9)} ${site.padEnd(16)} ${String(tot).padStart(4)} jobs   slow ${String(b[0]).padStart(3)}  ${(100 * b[0] / tot).toFixed(0).padStart(3)}%`);
+}
+
+console.log(`\n  Same codec string, Windows vs not (the controlled comparison):`);
+const pivot = new Map();
+for (const r of withProp) {
+  if (!pivot.has(r.codec)) pivot.set(r.codec, { win: [0, 0], other: [0, 0] });
+  const side = r.os === 'Windows' ? 'win' : 'other';
+  pivot.get(r.codec)[side][r.stage === 'decoder' ? 0 : 1]++;
+}
+for (const [codec, v] of [...pivot.entries()].sort((a, c) => (c[1].win[0] + c[1].win[1] + c[1].other[0] + c[1].other[1]) - (a[1].win[0] + a[1].win[1] + a[1].other[0] + a[1].other[1]))) {
+  const wTot = v.win[0] + v.win[1], oTot = v.other[0] + v.other[1];
+  if (!wTot || !oTot) continue; // only codecs seen on BOTH sides are informative
+  console.log(`    ${codec.padEnd(18)} Windows ${v.win[0]}/${wTot}   other ${v.other[0]}/${oTot}`);
+}
+
 console.log(`\n=== decoder-slow rate by codec LEVEL (resolution/bitrate class) ===`);
 const perLevel = new Map();
 for (const r of withProp) {

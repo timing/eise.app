@@ -26,16 +26,12 @@
 //
 // Usage:
 //   cd gallery-api && node --env-file=.env scripts/ffmpeg-fallback-stickiness.mjs [days]
-import { createClient } from '@libsql/client';
+import { openAnalyticsDb } from './lib/db.mjs';
 
-const url = process.env.ANALYTICS_DB_URL;
-const authToken = process.env.ANALYTICS_DB_TOKEN;
-if (!url) { console.error('ANALYTICS_DB_URL not set'); process.exit(1); }
-const db = createClient({ url, authToken });
+const { db, q, qAll } = openAnalyticsDb();
 
 const days = Number(process.argv[2] || 30);
 const sinceMs = Date.now() - days * 86400_000;
-const q = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 
 const GUARD = `
   AND e.site_id='eise-prod'
@@ -294,6 +290,80 @@ for (const [k, b] of [...denom.entries()].sort((a, c) => (c[1][0] + c[1][1]) - (
   const [e, os] = k.split('|');
   const tot = b[0] + b[1];
   console.log(`  ${e.padEnd(6)} ${os.padEnd(9)} ${String(tot).padStart(5)} jobs   fallback ${(100 * b[0] / tot).toFixed(1)}%  (${b[0]}/${tot})`);
+}
+
+// ------------------- 3d. on Windows, is any ONE codec always the problem?
+// The `unsupported` stage names its codec; the `decoder` stage does not. So
+// this can only confirm which codecs fail FAST on Windows, never which ones
+// crawl. Still worth running: if HEVC shows up here it is being rejected
+// outright, which means it is NOT the slow case people assume it is.
+console.log(`\n=== Windows fallback reasons by stage (which codecs are NAMED) ===`);
+const win = await q(`
+  SELECT COALESCE(json_extract(f.props_json,'$.fail_stage'),'?') AS stage,
+         SUBSTR(COALESCE(json_extract(f.props_json,'$.reason'),'?'),1,62) AS reason,
+         COUNT(*) n
+  FROM events f
+  JOIN sessions ss ON ss.id=f.session_id
+  WHERE f.event_name='stack_reader_fallback' AND f.ts >= ?
+    AND ss.ua_os='Windows'
+    AND f.site_id='eise-prod' AND COALESCE(f.role,'')!='admin' AND f.bot IS NULL
+  GROUP BY stage, reason ORDER BY n DESC LIMIT 14
+`, [sinceMs]);
+for (const r of win) console.log(`  n=${String(r.n).padStart(4)}  ${r.stage.padEnd(13)} ${r.reason}`);
+
+// ------- 3e. how close were the "too slow" jobs to actually finishing?
+// The decoder-stage message embeds "only X/Y keyframes in 10s". X/Y is a
+// completion ratio, and it matters: a job at 11/12 was one keyframe from done
+// when an arbitrary 10s wall killed it and sent it to a 25MB ffmpeg download.
+// That is a budget problem, not a decoder problem, and no codec signal can fix
+// it. TOTAL_BUDGET_MS is 10s desktop / 20s mobile in useMediabunnyReader.js.
+console.log(`\n=== decoder-stage fallbacks: how far had Pass 1 got? ===`);
+const slowRows = await q(`
+  SELECT COALESCE(json_extract(f.props_json,'$.reason'),'') AS reason,
+         COALESCE(ss.ua_os,'?') AS os, COUNT(*) n
+  FROM events f
+  JOIN sessions ss ON ss.id=f.session_id
+  WHERE f.event_name='stack_reader_fallback' AND f.ts >= ?
+    AND json_extract(f.props_json,'$.fail_stage')='decoder'
+    AND f.site_id='eise-prod' AND COALESCE(f.role,'')!='admin' AND f.bot IS NULL
+  GROUP BY reason, os
+`, [sinceMs]);
+const bands = new Map([['>=90% done', 0], ['70-89%', 0], ['50-69%', 0], ['25-49%', 0], ['<25%', 0], ['probe (no ratio)', 0]]);
+let totalSlow = 0, nearlyDoneByOs = new Map();
+for (const r of slowRows) {
+  const m = r.reason.match(/only (\d+)\/(\d+) keyframes/);
+  totalSlow += r.n;
+  if (!m) { bands.set('probe (no ratio)', bands.get('probe (no ratio)') + r.n); continue; }
+  const ratio = Number(m[1]) / Number(m[2]);
+  const band = ratio >= 0.9 ? '>=90% done' : ratio >= 0.7 ? '70-89%' : ratio >= 0.5 ? '50-69%' : ratio >= 0.25 ? '25-49%' : '<25%';
+  bands.set(band, bands.get(band) + r.n);
+  if (ratio >= 0.7) nearlyDoneByOs.set(r.os, (nearlyDoneByOs.get(r.os) || 0) + r.n);
+}
+for (const [b, n] of bands) {
+  console.log(`  ${b.padEnd(20)} ${String(n).padStart(4)}  ${(100 * n / (totalSlow || 1)).toFixed(1).padStart(5)}%`);
+}
+const nearly = (bands.get('>=90% done') || 0) + (bands.get('70-89%') || 0);
+console.log(`\n  >=70% done when killed: ${nearly} of ${totalSlow} (${(100 * nearly / (totalSlow || 1)).toFixed(1)}%)`);
+console.log(`  by OS: ${[...nearlyDoneByOs.entries()].sort((a, b) => b[1] - a[1]).map(([o, n]) => `${o} ${n}`).join(', ')}`);
+console.log(`  These were nearly through Pass 1 when the 10s total budget fired.`);
+
+// Per-OS, with denominators. The question this settles: is Windows genuinely
+// slow at decoding, or is it merely finishing just past a 10s wall? Those have
+// completely different fixes - a native decoder versus a bigger number.
+console.log(`\n  Completion bands per OS (denominators matter here):`);
+const osBands = new Map();
+for (const r of slowRows) {
+  const m = r.reason.match(/only (\d+)\/(\d+) keyframes/);
+  if (!osBands.has(r.os)) osBands.set(r.os, { near: 0, mid: 0, far: 0, probe: 0, total: 0 });
+  const o = osBands.get(r.os);
+  o.total += r.n;
+  if (!m) { o.probe += r.n; continue; }
+  const ratio = Number(m[1]) / Number(m[2]);
+  if (ratio >= 0.7) o.near += r.n; else if (ratio >= 0.4) o.mid += r.n; else o.far += r.n;
+}
+for (const [o, v] of [...osBands.entries()].sort((a, c) => c[1].total - a[1].total)) {
+  const pc = (n) => `${(100 * n / v.total).toFixed(0)}%`.padStart(4);
+  console.log(`    ${o.padEnd(9)} n=${String(v.total).padStart(4)}   >=70% done ${String(v.near).padStart(3)} ${pc(v.near)}   40-69% ${String(v.mid).padStart(3)} ${pc(v.mid)}   <40% ${String(v.far).padStart(3)} ${pc(v.far)}   probe ${String(v.probe).padStart(3)} ${pc(v.probe)}`);
 }
 
 // -------------------------------------------------------- 4. is codec tracked?

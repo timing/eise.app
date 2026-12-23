@@ -65,6 +65,27 @@ await window_(`Last ${days}d (spans the Electron SharedArrayBuffer bug - NOT com
 await window_(`Since 2026-12-10 only (after the SAB flag shipped)`,
   FIX_TS, ['eise-prod', 'eise-electron']);
 
+// Sizing question for any Windows-specific native-decode work: how much of
+// the desktop-app population is even on Windows? If Electron skews macOS, a
+// Windows-only native path serves a small slice of an already small site.
+console.log(`\n=== Electron video jobs by OS, since the fix ===`);
+const byOs = await q(`
+  SELECT COALESCE(ss.ua_os,'?') AS os, COUNT(*) n,
+    SUM(CASE WHEN EXISTS(
+      SELECT 1 FROM events f WHERE f.event_name='stack_reader_fallback'
+        AND f.session_id=e.session_id
+        AND json_extract(f.props_json,'$.stack_job_id')=json_extract(e.props_json,'$.stack_job_id')
+        AND json_extract(f.props_json,'$.to')='ffmpeg') THEN 1 ELSE 0 END) fb
+  FROM events e JOIN sessions ss ON ss.id=e.session_id
+  WHERE e.event_name='stack_start' AND e.ts >= ? AND e.site_id='eise-electron'
+    AND json_extract(e.props_json,'$.file_type')='video'
+    AND COALESCE(e.role,'')!='admin' AND e.bot IS NULL
+  GROUP BY os ORDER BY n DESC
+`, [FIX_TS]);
+for (const r of byOs) {
+  console.log(`  ${String(r.os).padEnd(10)} ${String(r.n).padStart(4)} video jobs   fell back ${r.fb} (${(100 * r.fb / r.n).toFixed(0)}%)`);
+}
+
 console.log(`\n=== Electron fallback fail_stage mix, since the fix ===`);
 const stages = await q(`
   SELECT COALESCE(json_extract(e.props_json,'$.fail_stage'),'?') AS stage,
