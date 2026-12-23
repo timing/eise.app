@@ -12,7 +12,10 @@
 // back what the server derived, so the answer comes from production rather
 // than from assumptions about Bunny.
 //
-// Writes rows under a throwaway site_id and deletes them again at the end.
+// Writes under `eise-dev` and deletes exactly the sessions it created. It has
+// to use a real site_id and a real event name because the ingest now rejects
+// unknown site_ids and quarantines unknown event names (see KNOWN_EVENTS in
+// src/analytics/routes.js).
 //
 // Usage:
 //   cd gallery-api
@@ -21,7 +24,8 @@ import { createClient } from '@libsql/client';
 
 const BASE = process.argv.find(a => a.startsWith('http')) || 'https://gallery.eise.app';
 const KEEP = process.argv.includes('--keep');
-const SITE = 'eise-headerprobe';
+const SITE = 'eise-dev';
+const EVENT = 'pageview';
 const UA = 'eise-header-trust-probe/1';
 
 // Documentation ranges (RFC 5737), so nothing here is a real host.
@@ -45,7 +49,7 @@ for (let i = 0; i < CASES.length; i++) {
 	const res = await fetch(`${BASE}/a/event`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json', 'user-agent': UA, ...CASES[i].headers },
-		body: JSON.stringify({ site_id: SITE, event: 'header_probe', session_id: sid, path: '/probe' }),
+		body: JSON.stringify({ site_id: SITE, event: EVENT, session_id: sid, path: '/probe' }),
 	});
 	sent.push({ ...CASES[i], sid, status: res.status });
 	if (!res.ok) console.error(`  ! ${CASES[i].name} -> HTTP ${res.status}`);
@@ -83,7 +87,9 @@ Read it like this:
       -> that header is client-controlled too.`);
 
 if (!KEEP) {
-	await db.execute({ sql: `DELETE FROM events WHERE site_id = ?`, args: [SITE] });
-	await db.execute({ sql: `DELETE FROM sessions WHERE site_id = ?`, args: [SITE] });
-	console.log(`\nProbe rows under site_id='${SITE}' deleted.`);
+	// By session id, never by site_id: `eise-dev` holds real rows too.
+	const ph = ids.map(() => '?').join(',');
+	await db.execute({ sql: `DELETE FROM events WHERE session_id IN (${ph})`, args: ids });
+	await db.execute({ sql: `DELETE FROM sessions WHERE id IN (${ph})`, args: ids });
+	console.log(`\n${ids.length} probe sessions deleted.`);
 }
