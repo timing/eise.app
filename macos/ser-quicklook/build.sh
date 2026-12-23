@@ -47,6 +47,29 @@ VERSION="$(node -p "require('../../package.json').version" 2>/dev/null || echo "
 # reject the whole thing.
 IDENTITY="${CSC_NAME:-}"
 
+# Guard the dangerous middle case. An unsigned build is a legitimate local
+# build and signs the extensions ad-hoc. But once a Developer ID exists in the
+# keychain, electron-builder will sign the app with it while this script, told
+# nothing, would still sign the extensions ad-hoc. mac.signIgnore then preserves
+# that ad-hoc signature inside a Developer ID app, and notarization rejects the
+# entire build with an error pointing at a .appex. Catch it here instead.
+if [[ -z "$IDENTITY" && "${EISE_ALLOW_ADHOC:-}" != "1" ]] \
+   && security find-identity -v -p codesigning 2>/dev/null \
+      | grep -q "Developer ID Application"; then
+    cat >&2 <<'MSG'
+error: a Developer ID is installed but no signing identity was given.
+
+  The Quick Look extensions would be ad-hoc signed inside a signed app, and
+  notarization would reject the whole build.
+
+  Fix one of:
+    export CSC_NAME="Developer ID Application: ..."   (electron-builder reads this too)
+    ./build.sh --sign "Developer ID Application: ..."
+    EISE_ALLOW_ADHOC=1 ...                            (deliberate unsigned local build)
+MSG
+    exit 1
+fi
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --sign) IDENTITY="${2:-}"; shift 2 ;;
