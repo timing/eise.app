@@ -17,6 +17,83 @@ const MAX_PROPS_BYTES = 16384;  // Bumped from 4KB to fit stack_ping log deltas 
 const MAX_EVENT_NAME_LEN = 64;
 const MAX_PATH_LEN = 2048;
 
+// --- value validation ------------------------------------------------------
+//
+// POST /a/event is unauthenticated: anyone who can reach the edge can write a
+// row. Until 2026-12-23 it validated only SHAPES (length, regex) and never
+// VALUES, and an outside prober demonstrated the whole of what that allowed:
+// junk site_ids (`doesnotexist-xyz`, and `eise-prod\0x` with an embedded NUL
+// that prints as plain `eise-prod` in a terminal), arbitrary event names,
+// forged `stack_finished` (the success metric behind every report and every
+// A/B readout), and arbitrary A/B variants. The lists below check the values.
+//
+// None of this authenticates the caller - it cannot, there is no credential -
+// so treat it as keeping honest clients and casual forgery out of the
+// reporting tables, not as a security boundary.
+
+// Every event name the app emits, from a 90-day census of what has actually
+// landed (scripts/ingest-census.mjs). An event NOT on this list is still
+// stored, but under `<site_id>-unknown`, so a forged or stale name can never
+// reach a report keyed on `eise-prod` while nothing is silently dropped.
+//
+// ADDING A NEW TRACKED EVENT MEANS ADDING IT HERE, and deploying the edge
+// script before the client that emits it. Until this list knows the name, the
+// event quarantines itself: recoverable, but invisible to every report.
+// scripts/ingest-probe-audit.mjs lists what is sitting in quarantine.
+const KNOWN_EVENTS = new Set([
+  'pageview', 'human_interaction', 'click_ext', 'download', 'try_sample',
+  'stack_start', 'stack_step', 'stack_ping', 'stack_finished', 'stack_failed',
+  'stack_abandoned', 'stack_cancelled', 'stack_reader_fallback', 'stack_rating',
+  'batch_stack_finished', 'gpu_condition', 'file_rejected',
+  'post_open', 'post_failed', 'export', 'publish_open',
+  'rate_open', 'affiliate_click', 'mailinglist_signup', 'license_price_vote',
+  'electron_launch', 'electron_first_launch', 'electron_update_ready',
+]);
+
+// Experiment name -> the variant values it may take. The client only ever
+// stores 'A' or 'B' (composables/useAbTest.js), so anything else is forged:
+// the prober wrote {"x":"y"} and {"evil":"payload"} straight onto a session.
+//
+// A NEW EXPERIMENT MUST BE ADDED HERE TOO, alongside the three places an A/B
+// test already touches (useTracking.js ACTIVE_EXPERIMENTS, adminRoutes.js
+// EXPERIMENT_CONFIG, scripts/lib/ab-config.mjs). Miss this one and enrollment
+// is silently dropped, which looks exactly like nobody enrolling.
+const KNOWN_EXPERIMENTS = {
+  social_proof_counter: new Set(['A', 'B']),
+  video_reader: new Set(['A', 'B']),
+  homepage: new Set(['A', 'B']),
+};
+
+// Per-IP burst cap. In-memory, so it is per edge isolate: it bounds one
+// abusive burst against one PoP and is NOT a global quota. That is the
+// deliberate trade - a DB-backed counter would add a round trip to every
+// single event, and the ceiling has to be generous regardless because one
+// genuine stacking session already fires up to ~1350 events in a minute
+// (stack_step). Measured with scripts/ingest-census.mjs; re-measure before
+// lowering ANALYTICS_RATE_LIMIT_PER_MIN.
+const RATE_WINDOW_MS = 60000;
+const RATE_BUCKET_CAP = 5000;
+const rateBuckets = new Map(); // ip -> { count, windowStart }
+
+function rateLimited(ip, max) {
+  if (!ip || !max) return false;
+  const now = Date.now();
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || now - bucket.windowStart >= RATE_WINDOW_MS) {
+    bucket = { count: 0, windowStart: now };
+    rateBuckets.set(ip, bucket);
+  }
+  bucket.count++;
+  // Keep the map bounded on a long-lived isolate. Only expired windows are
+  // dropped, so this never forgives a bucket that is currently over.
+  if (rateBuckets.size > RATE_BUCKET_CAP) {
+    for (const [k, v] of rateBuckets) {
+      if (now - v.windowStart >= RATE_WINDOW_MS) rateBuckets.delete(k);
+    }
+  }
+  return bucket.count > max;
+}
+
 function clientIp(c) {
   const xff = c.req.header('x-forwarded-for');
   if (xff) return xff.split(',')[0].trim();
@@ -62,8 +139,19 @@ function pickVariant(variants, weights, bucket) {
 export function createAnalyticsRoutes({ db, env }) {
   const app = new Hono();
   const salt = env.ANALYTICS_SALT || 'change-me-in-production';
+  // Which site_ids may write at all. Everything else is forged or a stale
+  // client, and gets a 400 rather than a row.
+  const SITE_IDS = new Set(
+    (env.ANALYTICS_SITE_IDS || 'eise-prod,eise-electron,eise-dev,smoke-test')
+      .split(',').map(s => s.trim()).filter(Boolean)
+  );
+  const rateLimitPerMin = Number(env.ANALYTICS_RATE_LIMIT_PER_MIN || 5000);
 
   app.post('/event', async c => {
+    // Checked before the body is read, so a flood costs us as little as possible.
+    const ip = clientIp(c);
+    if (rateLimited(ip, rateLimitPerMin)) return c.json({ error: 'rate limited' }, 429);
+
     let body;
     try { body = await c.req.json(); }
     catch { return c.json({ error: 'invalid json' }, 400); }
@@ -72,6 +160,12 @@ export function createAnalyticsRoutes({ db, env }) {
     const eventName = String(body.event || '').slice(0, MAX_EVENT_NAME_LEN);
     if (!siteId) return c.json({ error: 'site_id required' }, 400);
     if (!eventName) return c.json({ error: 'event required' }, 400);
+    if (!SITE_IDS.has(siteId)) return c.json({ error: 'unknown site_id' }, 400);
+
+    // An unrecognised event name is quarantined rather than refused: a client
+    // running ahead of a deploy is the likelier cause than an attacker, and
+    // this keeps its data while keeping it out of every site-keyed report.
+    const writeSite = KNOWN_EVENTS.has(eventName) ? siteId : `${siteId}-unknown`;
 
     const { id: sessionId, source } = resolveSessionId(c, body.session_id);
     const path = body.path ? normalizePath(String(body.path).slice(0, MAX_PATH_LEN)) : null;
@@ -112,9 +206,13 @@ export function createAnalyticsRoutes({ db, env }) {
       if (s.length > MAX_PROPS_BYTES) return c.json({ error: 'props too large' }, 400);
       propsJson = s;
     }
+    // Both paths above feed one object, so one filter covers both. An unknown
+    // experiment, or a variant the client could never have stored, is dropped.
+    for (const name of Object.keys(variants)) {
+      if (!KNOWN_EXPERIMENTS[name]?.has(variants[name])) delete variants[name];
+    }
     const variantsJson = Object.keys(variants).length ? JSON.stringify(variants) : null;
 
-    const ip = clientIp(c);
     const ua = c.req.header('user-agent') || '';
     const country = readCountry(c);
     const vh = await visitorHash(salt, ip, ua);
@@ -161,7 +259,7 @@ export function createAnalyticsRoutes({ db, env }) {
           country, ua_browser, ua_os, ua_device, role, bot, variants_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
-          sessionId, siteId, ts, ts,
+          sessionId, writeSite, ts, ts,
           ref.url, ref.host,
           utm.source, utm.medium, utm.campaign, utm.term, utm.content,
           country, uaInfo.browser, uaInfo.os, uaInfo.device, role, bot, variantsJson,
@@ -191,7 +289,7 @@ export function createAnalyticsRoutes({ db, env }) {
         visitor_hash, props_json, variant, role, bot
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
-        siteId, sessionId, userId, ts, eventName,
+        writeSite, sessionId, userId, ts, eventName,
         path, ref.url, ref.host, ref.path,
         vh, propsJson, variant, role, bot,
       ],
