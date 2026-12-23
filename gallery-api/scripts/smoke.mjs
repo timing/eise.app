@@ -1,5 +1,9 @@
 const BASE = process.env.BASE || 'http://localhost:8787';
-const ADMIN = process.env.ADMIN || 'admin:change-me';
+// ADMIN stays supported, but falling back to the ADMIN_USER/ADMIN_PASS pair
+// means `node --env-file=.env scripts/smoke.mjs` just works, instead of
+// needing .env sourced into the shell first only to re-join the two halves.
+const ADMIN = process.env.ADMIN
+  || (process.env.ADMIN_PASS ? `${process.env.ADMIN_USER || 'admin'}:${process.env.ADMIN_PASS}` : 'admin:change-me');
 
 const PNG_1x1 = new Uint8Array([
   0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,

@@ -59,6 +59,19 @@ function validCapturedAt(s) {
 // retired should still get its image published.
 const PIPELINES = ['stacked+postprocessed', 'stacked', 'postprocessed', 'imported', 'unknown'];
 
+// Every column publicRow() reads. One constant rather than four copies: the
+// list is already repeated across /featured, /submissions and the single-image
+// route, and a column missing from one of them is a null in the response that
+// looks like missing data.
+const PUBLIC_COLS = `id, name, title, description, astrobin_url, image_path, thumb_path,
+  created_at, approved_at, captured_at, featured_at, top_pick_at, width, height,
+  pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
+
+// A row, not a second gallery. The admin picking more than this many is a
+// mistake rather than an intent, and the first page already carries 60
+// thumbnails before the picks are added to it.
+const TOP_PICK_LIMIT = 12;
+
 function validPipeline(value) {
   return PIPELINES.includes(value) ? value : 'unknown';
 }
@@ -188,15 +201,14 @@ export function createApp(env, deps = {}) {
   // Homepage card. Returns the admin-picked stack, falling back to the newest
   // approved one so the card is never empty before anything is featured.
   app.get('/featured', async c => {
-    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
     let res = await db.execute({
-      sql: `SELECT ${cols} FROM submissions
+      sql: `SELECT ${PUBLIC_COLS} FROM submissions
             WHERE status = 'approved' AND featured_at IS NOT NULL
             ORDER BY featured_at DESC LIMIT 1`,
     });
     if (!res.rows[0]) {
       res = await db.execute({
-        sql: `SELECT ${cols} FROM submissions WHERE status = 'approved'
+        sql: `SELECT ${PUBLIC_COLS} FROM submissions WHERE status = 'approved'
               ORDER BY approved_at DESC LIMIT 1`,
       });
     }
@@ -204,16 +216,41 @@ export function createApp(env, deps = {}) {
     return c.json({ item: row ? publicRow(row, storage) : null });
   });
 
+  // The gallery grid, plus the top-picks row on the first page.
+  //
+  // Deliberately ADDITIVE: picks stay in `items`, and the client drops them
+  // from the grid itself using the `top_pick` flag on each row. Filtering
+  // them out here instead looked tidier and shipped for about ten minutes on
+  // 2026-12-23, during which the eight picked images disappeared from
+  // eise.app altogether - the API and the static frontend deploy separately,
+  // so a response that only the new frontend understands silently deletes
+  // cards from the old one. The same applies to any tab still running the
+  // previous bundle after a frontend deploy, so this is a standing
+  // constraint and not a one-off ordering mistake.
+  //
+  // `top_picks` only rides along on the first page. Later pages are the rest
+  // of the archive, and the client does not render the row there; the
+  // `top_pick` flag is on every row, so the client can still filter there.
   app.get('/submissions', async c => {
     const limit = Math.min(Number(c.req.query('limit') || 60), 200);
     const offset = Math.max(Number(c.req.query('offset') || 0), 0);
     const res = await db.execute({
-      sql: `SELECT id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug
+      sql: `SELECT ${PUBLIC_COLS}
             FROM submissions WHERE status = 'approved'
             ORDER BY approved_at DESC LIMIT ? OFFSET ?`,
       args: [limit, offset],
     });
-    return c.json({ items: res.rows.map(row => publicRow(row, storage)) });
+    const body = { items: res.rows.map(row => publicRow(row, storage)) };
+    if (offset === 0) {
+      const picks = await db.execute({
+        sql: `SELECT ${PUBLIC_COLS}
+              FROM submissions WHERE status = 'approved' AND top_pick_at IS NOT NULL
+              ORDER BY top_pick_at DESC LIMIT ?`,
+        args: [TOP_PICK_LIMIT],
+      });
+      body.top_picks = picks.rows.map(row => publicRow(row, storage));
+    }
+    return c.json(body);
   });
 
   // One image, for its own page. Approved only: this is the public route, and
@@ -225,17 +262,16 @@ export function createApp(env, deps = {}) {
   // response says so, and the page canonicals to `item.slug`.
   app.get('/submissions/:slug', async c => {
     const requested = c.req.param('slug');
-    const cols = `id, name, title, description, astrobin_url, image_path, thumb_path, created_at, approved_at, captured_at, featured_at, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
 
     let res = await db.execute({
-      sql: `SELECT ${cols} FROM submissions WHERE slug = ? AND status = 'approved'`,
+      sql: `SELECT ${PUBLIC_COLS} FROM submissions WHERE slug = ? AND status = 'approved'`,
       args: [requested],
     });
     if (!res.rows[0]) {
       const prefix = slugIdPrefix(requested);
       if (prefix) {
         res = await db.execute({
-          sql: `SELECT ${cols} FROM submissions WHERE id LIKE ? AND status = 'approved' LIMIT 2`,
+          sql: `SELECT ${PUBLIC_COLS} FROM submissions WHERE id LIKE ? AND status = 'approved' LIMIT 2`,
           args: [`${prefix}%`],
         });
         // Two hits means the prefix is ambiguous, which the UNIQUE slug index
@@ -351,6 +387,26 @@ export function createApp(env, deps = {}) {
     return c.json({ ok: true });
   });
 
+  // Top picks: the row of stacks the gallery leads with. Unlike /feature this
+  // is a set, not a slot, so picking one leaves the others alone. The
+  // timestamp orders them, newest pick first.
+  admin.post('/submissions/:id/pick', async c => {
+    const id = c.req.param('id');
+    const row = await db.execute({ sql: `SELECT status FROM submissions WHERE id = ?`, args: [id] });
+    if (!row.rows[0]) return c.json({ error: 'not found' }, 404);
+    if (row.rows[0].status !== 'approved') {
+      return c.json({ error: 'only approved submissions can be a top pick' }, 400);
+    }
+    await db.execute({ sql: `UPDATE submissions SET top_pick_at = ? WHERE id = ?`, args: [Date.now(), id] });
+    return c.json({ ok: true });
+  });
+
+  admin.post('/submissions/:id/unpick', async c => {
+    const id = c.req.param('id');
+    await db.execute({ sql: `UPDATE submissions SET top_pick_at = NULL WHERE id = ?`, args: [id] });
+    return c.json({ ok: true });
+  });
+
   admin.delete('/submissions/:id', async c => {
     const id = c.req.param('id');
     const row = await db.execute({ sql: `SELECT image_path, thumb_path FROM submissions WHERE id = ?`, args: [id] });
@@ -391,6 +447,7 @@ function publicRow(row, storage) {
     height: row.height ?? null,
     approved_at: row.approved_at,
     featured: !!row.featured_at,
+    top_pick: !!row.top_pick_at,
     // Null on rows published before provenance existed and not reached by the
     // backfill. The gallery renders nothing at all rather than guessing.
     pipeline: row.pipeline ?? null,
@@ -427,5 +484,11 @@ function neighbourRow(row, storage) {
 }
 
 function adminRow(row, storage) {
-  return { ...publicRow(row, storage), status: row.status, created_at: row.created_at, featured_at: row.featured_at };
+  return {
+    ...publicRow(row, storage),
+    status: row.status,
+    created_at: row.created_at,
+    featured_at: row.featured_at,
+    top_pick_at: row.top_pick_at ?? null,
+  };
 }

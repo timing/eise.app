@@ -181,7 +181,14 @@ async function galleryImages() {
 			const res = await fetch(GALLERY_API, { signal: AbortSignal.timeout(TIMEOUT_MS) });
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
 			const body = await res.json();
-			return (body.items || []).filter((i) => i.image_url);
+			// Both lists, deduplicated by id: `items` still contains the top
+			// picks (the API stays additive so an older frontend bundle keeps
+			// working), and `top_picks` repeats the ones on the first page.
+			// Taking only `items` would be correct today and silently wrong
+			// the day that changes, so merge and dedupe instead.
+			const seen = new Set();
+			return [...(body.top_picks || []), ...(body.items || [])]
+				.filter((i) => i.image_url && !seen.has(i.id) && seen.add(i.id));
 		} catch (err) {
 			const last = attempt === ATTEMPTS;
 			console.warn(`Gallery API attempt ${attempt}/${ATTEMPTS} failed (${err.message}).${last ? '' : ' Retrying.'}`);

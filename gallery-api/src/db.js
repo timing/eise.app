@@ -54,6 +54,13 @@ const MIGRATIONS = [
   // Rows predating it are filled in by scripts/backfill-slugs.mjs.
   `ALTER TABLE submissions ADD COLUMN slug TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_slug ON submissions(slug)`,
+  // When the admin promoted this stack to the gallery's "Top picks" row.
+  // NULL = an ordinary card. Separate from featured_at, which is the single
+  // homepage card: a stack can be one, both or neither. A timestamp rather
+  // than a boolean so the row has a defined order (newest pick first) without
+  // needing a hand-maintained rank column.
+  `ALTER TABLE submissions ADD COLUMN top_pick_at INTEGER`,
+  `CREATE INDEX IF NOT EXISTS idx_submissions_top_pick ON submissions(top_pick_at DESC)`,
 ];
 
 export function createDb(env) {

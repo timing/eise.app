@@ -50,6 +50,7 @@
 					<td class="col-status">
 						<span :class="'badge badge-' + item.status">{{ item.status }}</span>
 						<span v-if="item.featured" class="badge badge-featured" title="Shown on the homepage">★ Featured</span>
+						<span v-if="item.top_pick" class="badge badge-top-pick" title="Shown in the Top picks row at the top of the gallery">◆ Top pick</span>
 						<select
 							class="badge badge-pipeline"
 							:class="{ foreign: pipelineBadge(item).foreign }"
@@ -68,6 +69,8 @@
 						<button v-if="item.status !== 'approved'" class="action approve" @click="act(item.id, 'approve')">Approve</button>
 						<button v-if="item.status === 'approved' && !item.featured" class="action feature" @click="act(item.id, 'feature')">Feature on homepage</button>
 						<button v-if="item.featured" class="action unfeature" @click="act(item.id, 'unfeature')">Unfeature</button>
+						<button v-if="item.status === 'approved' && !item.top_pick" class="action pick" @click="act(item.id, 'pick')">Add to top picks</button>
+						<button v-if="item.top_pick" class="action unpick" @click="act(item.id, 'unpick')">Remove from top picks</button>
 						<button v-if="item.status !== 'rejected'" class="action reject" @click="act(item.id, 'reject')">Reject</button>
 						<button class="action danger" @click="del(item.id)">Delete</button>
 					</td>
@@ -293,6 +296,10 @@ function formatDate(ts) {
 .badge-approved { background: #d6f0d6; color: #2a5a2a; }
 .badge-rejected { background: #f0d6d6; color: #7a2a2a; }
 .badge-featured { background: #f6e3b8; color: #6b4b06; margin-top: 4px; }
+/* Not another invented pair: the site's link blue tinted down, on the ink the
+   rest of the palette uses for text. Distinct from the gilt that already
+   means "featured on the homepage". */
+.badge-top-pick { background: rgba(143, 207, 224, 0.4); color: var(--eise-ink); margin-top: 4px; }
 /* How the image was made, and the control for correcting it. Neutral by
    default; the rejected palette for the ones that are not Eise work, so they
    stand out in a long pending list. */
@@ -318,6 +325,10 @@ function formatDate(ts) {
 .action.feature:hover { background: #eed79e; }
 .action.unfeature { background: #e8e8e8; color: #333; }
 .action.unfeature:hover { background: #d8d8d8; }
+.action.pick { background: rgba(143, 207, 224, 0.4); color: var(--eise-ink); }
+.action.pick:hover { background: rgba(143, 207, 224, 0.62); }
+.action.unpick { background: #e8e8e8; color: #333; }
+.action.unpick:hover { background: #d8d8d8; }
 .action.danger { background: #f0d6d6; color: #7a2a2a; }
 .action.danger:hover { background: #e0b6b6; }
 </style>

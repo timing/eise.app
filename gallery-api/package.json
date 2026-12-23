@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file=.env --watch src/local.js",
-    "start": "node --env-file=.env src/local.js",
+    "dev": "node --env-file=.env --watch --watch-preserve-output src/local.js",
+    "start": "npm run dev",
     "build": "node build.mjs",
     "deploy": "npm run build && bunny scripts deploy dist/bundle.js"
   },

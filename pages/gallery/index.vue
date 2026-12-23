@@ -3,12 +3,26 @@
 		<div class="gallery-content">
 			<div class="gallery-head">
 				<h1>Eise Gallery</h1>
-				<p class="gallery-lede">Stacks published by the community, made with Eise.app. Want yours here? <NuxtLink to="/">Stack an image</NuxtLink> and hit Publish, or <button type="button" class="link-btn" @click="triggerUpload">upload an Eise stack</button> you've already saved.</p>
+				<!-- Tijmen's own words, verbatim and first person, which is the
+				     point: the gallery is curated by one person and says so.
+				     Do not "tidy" this into site voice. -->
+				<p class="gallery-lede">I want to highlight both great stacks, but also stacks of beginners or of lesser quality. Supporting growth of beginners, but also showing what Eise is capable of with good data. To add your own <NuxtLink to="/">stack an image</NuxtLink> and hit Publish, or <button type="button" class="link-btn" @click="triggerUpload">upload an Eise stack</button> you already saved. I do curate all submissions.</p>
 			</div>
 
 			<input ref="uploadInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="handleFileSelect" />
 
 			<div v-if="uploadError" class="gallery-msg error">{{ uploadError }}</div>
+
+			<!-- Page one only. The API only sends picks with the first page, so
+			     this empties itself on the rest without a page check here. -->
+			<section v-if="topPicks.length" class="top-picks" aria-labelledby="top-picks-heading">
+				<div class="section-head">
+					<h2 id="top-picks-heading">Top picks</h2>
+				</div>
+				<div class="gallery-grid">
+					<GalleryCard v-for="item in topPicks" :key="item.id" :item="item" heading="h3" />
+				</div>
+			</section>
 
 			<div v-if="loading" class="gallery-msg">Loading gallery…</div>
 			<div v-else-if="error" class="gallery-msg error">{{ error }}</div>
@@ -19,36 +33,20 @@
 				<p>Nothing on page {{ page }}.</p>
 				<p><NuxtLink :to="pageHref(1)">Back to the first page</NuxtLink></p>
 			</div>
-			<div v-else-if="items.length === 0" class="gallery-msg">
+			<div v-else-if="items.length === 0 && topPicks.length === 0" class="gallery-msg">
 				No published stacks yet — the gallery just launched on 16 August 2026. Be the first.
 			</div>
 
-			<div v-else class="gallery-grid">
-				<NuxtLink v-for="item in items" :key="item.id" class="gallery-card" :to="imageHref(item)" :title="cardTitle(item)">
-					<div class="gallery-card-frame">
-						<img
-						:src="item.thumb_url"
-						:srcset="cardSrcset(item)"
-						sizes="(max-width: 600px) calc(100vw - 32px), 260px"
-						:width="item.width || null"
-						:height="item.height || null"
-						:alt="cardAlt(item)"
-						loading="lazy" decoding="async" />
-					</div>
-					<!-- A real heading per card: the grid is a list of 124 images and
-					     each one now has a page, so an outline of h1 + one h2 per
-					     image is what a crawler should see. Also makes the grid
-					     navigable by heading in a screen reader. Spans cannot carry
-					     a heading anyway: they are phrasing content. -->
-					<div class="gallery-card-caption">
-						<h2 class="card-title">{{ item.title || 'Untitled' }}</h2>
-						<span class="card-by">{{ item.name }}</span>
-						<span v-if="pipelineBadge(item)" class="card-provenance">
-							<span class="opt-badge" :class="{ gilt: pipelineBadge(item).strong }">{{ pipelineBadge(item).label }}</span>
-						</span>
-					</div>
-				</NuxtLink>
-			</div>
+			<section v-else :class="{ 'all-stacks': topPicks.length }" :aria-labelledby="topPicks.length ? 'all-stacks-heading' : undefined">
+				<!-- Only worth a heading once something sits above it; on a page
+				     with no picks the grid is the page and needs no label. -->
+				<div v-if="topPicks.length" class="section-head">
+					<h2 id="all-stacks-heading">All stacks</h2>
+				</div>
+				<div class="gallery-grid">
+					<GalleryCard v-for="item in items" :key="item.id" :item="item" />
+				</div>
+			</section>
 
 			<!-- Real links, not buttons: each page is a URL that can be shared,
 			     bookmarked and crawled. ?page=1 is never linked, so page one keeps
@@ -92,8 +90,8 @@
 import { computed, ref, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import PublishModal from '@/components/PublishModal.vue';
+import GalleryCard from '@/components/GalleryCard.vue';
 import { readImageMetadata } from '@/utils/pngMetadata.js';
-import { PIPELINE } from '@/utils/eiseMetadata.js';
 
 const API_BASE = 'https://gallery.eise.app';
 
@@ -113,11 +111,24 @@ const page = computed(() => Math.max(1, Math.floor(Number(route.query.page)) || 
 // One past the page is fetched and never rendered: it is how the pager knows
 // whether an Older button belongs on screen, without the API having to count
 // the whole table on an endpoint that already cold-starts at over a second.
+// `top_picks` only comes back with the first page, so every later page lands
+// here with an empty row and renders none.
+//
+// The grid drops picks here rather than the API dropping them from `items`,
+// because the API and this page deploy separately: a response the old bundle
+// cannot read makes cards vanish from it entirely. Every row carries
+// `top_pick`, so the filter works on page four as well as page one.
+// hasMore is read before the filter, since it counts the server's window and
+// not what survives it.
 async function fetchPage(n) {
 	const offset = (n - 1) * PAGE_SIZE;
 	const body = await $fetch(`${API_BASE}/submissions?limit=${PAGE_SIZE + 1}&offset=${offset}`);
 	const rows = body?.items || [];
-	return { items: rows.slice(0, PAGE_SIZE), hasMore: rows.length > PAGE_SIZE };
+	return {
+		items: rows.slice(0, PAGE_SIZE).filter(item => !item.top_pick),
+		hasMore: rows.length > PAGE_SIZE,
+		topPicks: body?.top_picks || [],
+	};
 }
 
 const { data: prerendered } = await useAsyncData('gallery-submissions', async () => {
@@ -131,6 +142,7 @@ const { data: prerendered } = await useAsyncData('gallery-submissions', async ()
 }, { watch: [page] });
 
 const items = ref(prerendered.value?.items || []);
+const topPicks = ref(prerendered.value?.topPicks || []);
 const hasMore = ref(!!prerendered.value?.hasMore);
 // Only when the build-time fetch failed outright. An empty page 4 of 3 is a
 // finished answer, not a page still loading.
@@ -142,6 +154,7 @@ const error = ref('');
 // already on screen, where preserving card order matters.
 watch(prerendered, fresh => {
 	items.value = fresh?.items || [];
+	topPicks.value = fresh?.topPicks || [];
 	hasMore.value = !!fresh?.hasMore;
 	loading.value = fresh === null;
 });
@@ -192,26 +205,6 @@ async function fileToCanvas(file) {
 	}
 }
 
-// Rows published before the client reported provenance were backfilled from
-// analytics event timing, which can only ever reach 'stacked' or
-// 'postprocessed' and never knows whether sliders were touched. 'unknown' is
-// most of the picker uploads, where there is nothing to show at all.
-// Short form for the grid, where there is room for two words at most. Only the
-// claims worth making: 'imported' and 'unknown' say the image was not made
-// here, which is not a label to hang on someone's photo.
-const PIPELINE_BADGE = {
-	[PIPELINE.STACKED_POST]: { label: 'stacked + processed', strong: true },
-	[PIPELINE.STACKED]: { label: 'stacked in Eise', strong: true },
-	[PIPELINE.POST]: { label: 'processed in Eise', strong: false },
-};
-
-function pipelineBadge(item) {
-	return PIPELINE_BADGE[item?.pipeline] || null;
-}
-
-
-
-
 function closeUploadModal() {
 	uploadCanvas.value = null;
 	uploadMetadata.value = null;
@@ -220,8 +213,10 @@ function closeUploadModal() {
 function onPublished() {
 	// Full replace rather than mergePreservingOrder: the user just published, so
 	// surfacing their stack at the top is worth the reflow.
-	fetch(`${API_BASE}/submissions`).then(r => r.ok && r.json()).then(body => {
-		if (body?.items) items.value = body.items;
+	fetchPage(page.value).then(fresh => {
+		items.value = fresh.items;
+		topPicks.value = fresh.topPicks;
+		hasMore.value = fresh.hasMore;
 	}).catch(() => {});
 }
 
@@ -251,6 +246,10 @@ onMounted(async () => {
 	try {
 		const fresh = await fetchPage(page.value);
 		items.value = mergePreservingOrder(items.value, fresh.items);
+		// Not merged: the picks are a short, deliberately ordered row, so the
+		// CLS argument behind mergePreservingOrder does not apply and the
+		// admin's order is the one worth showing.
+		topPicks.value = fresh.topPicks;
 		hasMore.value = fresh.hasMore;
 	} catch (e) {
 		if (items.value.length === 0) error.value = e.message;
@@ -260,62 +259,9 @@ onMounted(async () => {
 });
 
 
-// Every row has a slug, including the 181 the backfill filled in, so this is
-// the normal path. The id is a working fallback rather than a dead card: the
-// API resolves a bare id the same way it resolves a slug's hex tail.
 // Page one is the bare /gallery/, every other page carries ?page=N.
 function pageHref(n) {
 	return n <= 1 ? { path: '/gallery/' } : { path: '/gallery/', query: { page: String(n) } };
-}
-
-function imageHref(item) {
-	return `/gallery/${item.slug || item.id}/`;
-}
-
-function cardTitle(item) {
-	const base = item.title ? `${item.title} by ${item.name}` : `by ${item.name}`;
-	const badge = pipelineBadge(item);
-	return badge ? `${base} — ${badge.label}` : base;
-}
-
-function cardAlt(item) {
-	// This used to claim "stacked with Eise.app" for every image. The pipeline
-	// column now contradicts that for the ones that were only post-processed
-	// here or merely uploaded, and alt text that describes the picture wrongly
-	// is worse than alt text that describes it plainly.
-	const subject = `${item.title || 'Planetary stack'} by ${item.name}`;
-	if (item.pipeline === PIPELINE.STACKED_POST) return `${subject}, stacked and post-processed with Eise.app`;
-	if (item.pipeline === PIPELINE.STACKED) return `${subject}, stacked with Eise.app`;
-	if (item.pipeline === PIPELINE.POST) return `${subject}, post-processed with Eise.app`;
-	return subject;
-}
-
-// PublishModal caps the thumb at 400px on its longest edge and never upscales
-// (see makeThumb), so the thumb's real width is derivable from the full image's
-// dimensions rather than assumed to be 400.
-const THUMB_MAX_EDGE = 400;
-function thumbWidth(item) {
-	if (!item.width || !item.height) return null;
-	const scale = Math.min(1, THUMB_MAX_EDGE / Math.max(item.width, item.height));
-	return Math.max(1, Math.round(item.width * scale));
-}
-
-// Above this the original stays out of the grid's candidate list. Cards render
-// at roughly 210-300px, so a 2x display asks for ~500-600px, which the 400px
-// thumb cannot serve — the browser would then take the original, and 17 of the
-// 82 approved stacks are over 1600px wide (up to 5088px / 7.4 MB). Those still
-// reach Google through the JSON-LD contentUrl and the image page, just not as a
-// thumbnail-grid download. Measured in gallery-api/scripts/gallery-image-dims.mjs.
-const MAX_SRCSET_WIDTH = 1600;
-
-function cardSrcset(item) {
-	const tw = thumbWidth(item);
-	// No dimensions (pre-backfill row), original no bigger than the thumb, or
-	// too heavy to offer: in all three cases the thumb alone is correct.
-	if (!tw || !item.width) return undefined;
-	if (item.width <= tw) return undefined;
-	if (item.width > MAX_SRCSET_WIDTH) return undefined;
-	return `${item.thumb_url} ${tw}w, ${item.image_url} ${item.width}w`;
 }
 
 // Built from the prerendered snapshot (not the reactive `items`) so the JSON-LD
@@ -326,7 +272,7 @@ const galleryLd = {
 	name: 'Eise Gallery',
 	url: 'https://eise.app/gallery/',
 	description: 'Community-published planetary stacks made with Eise.app.',
-	associatedMedia: (prerendered.value?.items || []).map(item => ({
+	associatedMedia: [...(prerendered.value?.topPicks || []), ...(prerendered.value?.items || [])].map(item => ({
 		'@type': 'ImageObject',
 		name: item.title || `Planetary stack by ${item.name}`,
 		...(item.description ? { description: item.description } : {}),
@@ -443,6 +389,32 @@ useHead(() => {
 .gallery-msg.error {
 	color: #e58a8a;
 }
+/* The picks row and the archive below it read as two lists, so each gets a
+   label and the break between them gets a rule. The first grid under a head
+   loses the head's own top margin, hence the reduced margin-top here. */
+.section-head {
+	margin-top: 40px;
+}
+.section-head h2 {
+	margin: 0;
+	font-size: 19px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	color: #ffffff;
+}
+.section-head + .gallery-grid {
+	margin-top: 18px;
+}
+/* Only present when a picks row sits above it, so the rule never draws under
+   the lede on a gallery with no picks. */
+.all-stacks {
+	margin-top: 44px;
+	padding-top: 8px;
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.all-stacks .section-head {
+	margin-top: 22px;
+}
 /* Design uses minmax(280px); we go one step denser so every viewport fits one
    extra column (5 at the 1400px cap, 4 around 1000px, 3 around 800px). */
 .gallery-grid {
@@ -457,88 +429,6 @@ useHead(() => {
 		grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
 		gap: 14px;
 	}
-}
-.gallery-card {
-	background: none;
-	border: none;
-	border-radius: 0;
-	padding: 0;
-	margin: 0;
-	cursor: pointer;
-	display: flex;
-	flex-direction: column;
-	gap: 11px;
-	min-width: 0;
-	text-align: left;
-	transition: transform 0.15s;
-	text-decoration: none;
-	color: inherit;
-}
-.gallery-card:hover {
-	background: none;
-	transform: translateY(-2px);
-}
-.gallery-card-frame {
-	position: relative;
-	width: 100%;
-	aspect-ratio: 1 / 1;
-	border-radius: 10px;
-	overflow: hidden;
-	background: #030d13;
-	border: 1px solid rgba(255, 255, 255, 0.1);
-	display: block;
-	transition: border-color 0.15s;
-}
-.gallery-card:hover .gallery-card-frame {
-	border-color: rgba(217, 169, 74, 0.55);
-}
-.gallery-card img {
-	width: 100%;
-	height: 100%;
-	object-fit: contain;
-	display: block;
-}
-.gallery-card-caption {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	justify-content: space-between;
-	gap: 2px 12px;
-	min-width: 0;
-}
-.card-title {
-	margin: 0;
-	flex: 0 1 auto;
-	min-width: 0;
-	font-size: 14px;
-	font-weight: 500;
-	color: #f1f7f8;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-/* Its own full-width row under the title and author, so the pill never
-   competes with the title's ellipsis or push the author onto a line of its
-   own. The wrapper takes the row; the pill inside still hugs its text. */
-.card-provenance {
-	flex: 0 0 100%;
-	margin-top: 1px;
-}
-.card-provenance .opt-badge {
-	margin-left: 0;
-}
-/* Never shrinks, so a long author name wraps to its own line (pushed right by
-   margin-left: auto) instead of being ellipsised down to a single letter. */
-.card-by {
-	flex: 0 0 auto;
-	max-width: 100%;
-	margin-left: auto;
-	font-size: 12px;
-	color: var(--eise-muted);
-	text-align: right;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
 .pager {
 	display: flex;
