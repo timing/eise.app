@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Eise SER Thumbnails</string>
+	<key>CFBundleExecutable</key>
+	<string>SerThumbnailExtension</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.eise.desktop.SerThumbnailExtension</string>
+	<key>CFBundleName</key>
+	<string>SerThumbnailExtension</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLSupportedContentTypes</key>
+			<!-- Both identifiers, deliberately.
+
+			     app.eise.ser is ours and wins on a clean Mac. But .ser may
+			     already resolve to org.free-astro.ser, and at least one astro
+			     app (Planet Stacker X) IMPORTS that identifier as conforming to
+			     public.video. Anything conforming to public.video is handed to
+			     the system's audiovisual thumbnailer, which cannot read SER and
+			     fails, with no third-party extension ever consulted.
+
+			     The host app EXPORTS org.free-astro.ser as public.data, which
+			     outranks that import and takes the type off the audiovisual
+			     path; claiming it here is what then routes it to us. Verified
+			     on a machine with Planet Stacker X installed. -->
+			<array>
+				<string>app.eise.ser</string>
+				<string>org.free-astro.ser</string>
+			</array>
+			<!-- Finder asks for very small icons in list view; below this the
+			     system draws a generic icon instead of waking the extension. -->
+			<key>QLThumbnailMinimumDimension</key>
+			<integer>16</integer>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.thumbnail</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>SerThumbnailProvider</string>
+	</dict>
+</dict>
+</plist>

@@ -13,8 +13,8 @@
     "pregenerate": "node scripts/sync-libraw.mjs && node scripts/generate-sitemap.mjs",
     "postgenerate": "node scripts/reconcile-sitemap.mjs && cp config/cloudflare_headers.txt dist/_headers && cp config/cloudflare_redirects.txt dist/_redirects && node scripts/generate-markdown-routes.mjs && node scripts/generate-version-json.js && node scripts/verify-version-manifest.mjs",
     "electron:dev": "EISE_BUILD_TARGET=electron nuxt generate && electron .",
-    "electron:build": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && electron-builder --config electron-builder.yml",
-    "electron:build:mac": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && electron-builder --mac --config electron-builder.yml",
+    "electron:build": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && ./macos/ser-quicklook/build.sh && electron-builder --config electron-builder.yml",
+    "electron:build:mac": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && ./macos/ser-quicklook/build.sh && electron-builder --mac --config electron-builder.yml",
     "electron:build:win": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && electron-builder --win --config electron-builder.yml",
     "electron:build:linux": "node scripts/set-release-version.mjs && EISE_BUILD_TARGET=electron nuxt generate && node scripts/verify-version-manifest.mjs && electron-builder --linux --config electron-builder.yml"
   },

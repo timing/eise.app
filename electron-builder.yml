@@ -22,6 +22,56 @@ extraResources:
 
 mac:
   category: public.app-category.photography
+  # Teaches Finder what a .ser capture is, which is what lets the bundled Quick
+  # Look extensions in Contents/PlugIns be consulted at all. It MUST conform to
+  # public.data and nothing else: any type that conforms to public.video is
+  # routed to the system's audiovisual thumbnailer, which cannot read SER, fails
+  # with "unable to determine duration", and leaves a blank icon without ever
+  # asking a third-party extension. See macos/ser-quicklook/README.md.
+  extendInfo:
+    UTExportedTypeDeclarations:
+      - UTTypeIdentifier: app.eise.ser
+        UTTypeDescription: SER astronomical capture
+        UTTypeConformsTo:
+          - public.data
+        UTTypeTagSpecification:
+          public.filename-extension:
+            - ser
+      # Re-declaring somebody else's identifier is unusual but necessary. At
+      # least one astro app (Planet Stacker X) IMPORTS org.free-astro.ser as
+      # conforming to public.video, which routes every .ser file to the system's
+      # audiovisual thumbnailer. That thumbnailer cannot read SER, fails with
+      # "unable to determine duration", and no third-party extension is ever
+      # consulted, so those users get a blank icon from us and from macOS alike.
+      # An EXPORTED declaration outranks an IMPORTED one, so this pulls the type
+      # back onto public.data where a Quick Look extension can reach it.
+      - UTTypeIdentifier: org.free-astro.ser
+        UTTypeDescription: SER astronomical capture
+        UTTypeConformsTo:
+          - public.data
+        UTTypeTagSpecification:
+          public.filename-extension:
+            - ser
+  # Quick Look extensions. macos/ser-quicklook/build.sh must run first; the
+  # electron:build:mac script chains it. On macOS extraFiles is relative to
+  # Contents/, so these land in Contents/PlugIns/.
+  extraFiles:
+    - from: macos/ser-quicklook/build/SerThumbnailExtension.appex
+      to: PlugIns/SerThumbnailExtension.appex
+    - from: macos/ser-quicklook/build/SerPreviewExtension.appex
+      to: PlugIns/SerPreviewExtension.appex
+  # build.sh already signed the appex bundles with the App Sandbox entitlement,
+  # which they cannot run without: pkd refuses to register an unsandboxed
+  # plug-in outright. Re-signing them with the app's own entitlements would drop
+  # it, and the only symptom would be that previews silently never appear, so
+  # electron-builder is told to leave those signatures alone. The outer app
+  # signature still seals them.
+  # VERIFY after the first signed build:
+  #   codesign -d --entitlements - \
+  #     "electron-dist/mac-arm64/Eise.app/Contents/PlugIns/SerThumbnailExtension.appex"
+  # must still report com.apple.security.app-sandbox = true.
+  signIgnore:
+    - .*\.appex$
   # Without an explicit arch list electron-builder only builds the host arch,
   # which on an Apple Silicon machine ships an arm64-only dmg and leaves every
   # Intel Mac with nothing. Same trap as the Linux targets below.

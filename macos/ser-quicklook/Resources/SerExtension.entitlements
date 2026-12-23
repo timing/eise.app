@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Not optional. pkd refuses to register an unsandboxed Quick Look
+	     extension outright: "Ignoring mis-configured plugin: plug-ins must be
+	     sandboxed". The extension is still discovered by Launch Services, so
+	     the only symptom is that nothing ever renders. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Quick Look hands the extension a sandbox extension token for the file
+	     being previewed, so no broader file access is needed. -->
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+</dict>
+</plist>

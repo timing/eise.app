@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Eise SER Preview</string>
+	<key>CFBundleExecutable</key>
+	<string>SerPreviewExtension</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.eise.desktop.SerPreviewExtension</string>
+	<key>CFBundleName</key>
+	<string>SerPreviewExtension</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLSupportedContentTypes</key>
+			<!-- Both identifiers, deliberately.
+
+			     app.eise.ser is ours and wins on a clean Mac. But .ser may
+			     already resolve to org.free-astro.ser, and at least one astro
+			     app (Planet Stacker X) IMPORTS that identifier as conforming to
+			     public.video. Anything conforming to public.video is handed to
+			     the system's audiovisual thumbnailer, which cannot read SER and
+			     fails, with no third-party extension ever consulted.
+
+			     The host app EXPORTS org.free-astro.ser as public.data, which
+			     outranks that import and takes the type off the audiovisual
+			     path; claiming it here is what then routes it to us. Verified
+			     on a machine with Planet Stacker X installed. -->
+			<array>
+				<string>app.eise.ser</string>
+				<string>org.free-astro.ser</string>
+			</array>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>SerPreviewViewController</string>
+	</dict>
+</dict>
+</plist>
