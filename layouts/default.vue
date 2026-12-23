@@ -17,57 +17,63 @@
 			</g>
 		</svg>
 
-		<header class="eise-header">
-			<div class="eise-brand">
-				<NuxtLink to="/" class="eise-wordmark" @click="onWordmarkClick">Eise.app</NuxtLink>
-				<span class="eise-tagline">Easy Image Stacker Engine</span>
-			</div>
-
-			<!-- :prefetch="false" on every /post-processor/ link: that page imports
-			     PostProcessor statically so its intro copy prerenders, which makes
-			     the route chunk ~25 KB gzipped. Without this the header nav would
-			     prefetch it on idle from every page, for visitors who may never
-			     open it. It still loads on navigation. -->
-			<nav class="eise-nav">
-				<NuxtLink to="/" class="eise-tab" data-label="Stack" :class="{ 'is-active': route.path === '/' }">Stack</NuxtLink>
-				<NuxtLink to="/post-processor/" :prefetch="false" class="eise-tab" data-label="Post Processor" :class="{ 'is-active': route.path.startsWith('/post-processor') }">Post Processor</NuxtLink>
-				<NuxtLink to="/gallery/" class="eise-tab hide-below-460" data-label="Gallery" :class="{ 'is-active': route.path.startsWith('/gallery') }">Gallery</NuxtLink>
-				<NuxtLink to="/download/" class="eise-tab hide-below-560" data-label="Download" :class="{ 'is-active': route.path.startsWith('/download') }">Download</NuxtLink>
-				<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="eise-cta hide-below-700">Buy me a coffee</a>
-
-				<div ref="hamburgerRef" class="hamburger-menu" :class="{ open: menuOpen }">
-					<button class="eise-menu" @click="menuOpen = !menuOpen" type="button" aria-label="Menu">
-						<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-							<defs>
-								<clipPath id="jupMenuClip" clipPathUnits="userSpaceOnUse">
-									<circle cx="12" cy="12" r="10"></circle>
-								</clipPath>
-							</defs>
-							<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.9"></circle>
-							<g clip-path="url(#jupMenuClip)">
-								<path d="M0 7.5h24M0 12h24M0 16.5h24" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-								<circle cx="15.5" cy="16.5" r="2.1" fill="#d9a94a"></circle>
-							</g>
-						</svg>
-					</button>
-					<div class="menu-dropdown">
-						<NuxtLink to="/gallery/" class="only-below-460" @click="menuOpen = false">Gallery</NuxtLink>
-						<NuxtLink to="/download/" class="only-below-560" @click="menuOpen = false">Download</NuxtLink>
-						<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="only-below-700" @click="menuOpen = false">Buy me a coffee</a>
-						<div class="menu-divider only-below-700"></div>
-						<NuxtLink to="/about/" @click="menuOpen = false">About Eise.app</NuxtLink>
-						<NuxtLink to="/about/help/" @click="menuOpen = false">Help & How it Works</NuxtLink>
-						<NuxtLink to="/about/planetary-stacking-software-comparison/" @click="menuOpen = false">Stacking Software Comparison</NuxtLink>
-						<div class="menu-divider"></div>
-						<NuxtLink to="/tools/" @click="menuOpen = false">SER Tools</NuxtLink>
-						<!-- Desktop app only, plus ?electron=1 for previewing it in a
-						     browser. desktopView stays false during prerender, so the
-						     generated HTML never ships this link to the website. -->
-						<NuxtLink v-if="desktopView" to="/settings/" @click="menuOpen = false">Desktop settings</NuxtLink>
-					</div>
+		<!-- Header + banner share one sticky container: two separately sticky
+		     elements with top: 0 would land on top of each other, and the
+		     banner has no fixed height to offset anything by. -->
+		<div ref="topbarRef" class="app-topbar">
+			<header class="eise-header">
+				<div class="eise-brand">
+					<NuxtLink to="/" class="eise-wordmark" @click="onWordmarkClick">Eise.app</NuxtLink>
+					<span class="eise-tagline">Easy Image Stacker Engine</span>
 				</div>
-			</nav>
-		</header>
+
+				<!-- :prefetch="false" on every /post-processor/ link: that page imports
+				     PostProcessor statically so its intro copy prerenders, which makes
+				     the route chunk ~25 KB gzipped. Without this the header nav would
+				     prefetch it on idle from every page, for visitors who may never
+				     open it. It still loads on navigation. -->
+				<nav class="eise-nav">
+					<NuxtLink to="/" class="eise-tab" data-label="Stack" :class="{ 'is-active': route.path === '/' }">Stack</NuxtLink>
+					<NuxtLink to="/post-processor/" :prefetch="false" class="eise-tab" data-label="Post Processor" :class="{ 'is-active': route.path.startsWith('/post-processor') }">Post Processor</NuxtLink>
+					<NuxtLink to="/gallery/" class="eise-tab hide-below-460" data-label="Gallery" :class="{ 'is-active': route.path.startsWith('/gallery') }">Gallery</NuxtLink>
+					<NuxtLink to="/download/" class="eise-tab hide-below-560" data-label="Download" :class="{ 'is-active': route.path.startsWith('/download') }">Download</NuxtLink>
+					<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="eise-cta hide-below-700">Buy me a coffee</a>
+
+					<div ref="hamburgerRef" class="hamburger-menu" :class="{ open: menuOpen }">
+						<button class="eise-menu" @click="menuOpen = !menuOpen" type="button" aria-label="Menu">
+							<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+								<defs>
+									<clipPath id="jupMenuClip" clipPathUnits="userSpaceOnUse">
+										<circle cx="12" cy="12" r="10"></circle>
+									</clipPath>
+								</defs>
+								<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="0.9"></circle>
+								<g clip-path="url(#jupMenuClip)">
+									<path d="M0 7.5h24M0 12h24M0 16.5h24" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+									<circle cx="15.5" cy="16.5" r="2.1" fill="#d9a94a"></circle>
+								</g>
+							</svg>
+						</button>
+						<div class="menu-dropdown">
+							<NuxtLink to="/gallery/" class="only-below-460" @click="menuOpen = false">Gallery</NuxtLink>
+							<NuxtLink to="/download/" class="only-below-560" @click="menuOpen = false">Download</NuxtLink>
+							<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="only-below-700" @click="menuOpen = false">Buy me a coffee</a>
+							<div class="menu-divider only-below-700"></div>
+							<NuxtLink to="/about/" @click="menuOpen = false">About Eise.app</NuxtLink>
+							<NuxtLink to="/about/help/" @click="menuOpen = false">Help & How it Works</NuxtLink>
+							<NuxtLink to="/about/planetary-stacking-software-comparison/" @click="menuOpen = false">Stacking Software Comparison</NuxtLink>
+							<div class="menu-divider"></div>
+							<NuxtLink to="/tools/" @click="menuOpen = false">SER Tools</NuxtLink>
+							<!-- Desktop app only, plus ?electron=1 for previewing it in a
+							     browser. desktopView stays false during prerender, so the
+							     generated HTML never ships this link to the website. -->
+							<NuxtLink v-if="desktopView" to="/settings/" @click="menuOpen = false">Desktop settings</NuxtLink>
+						</div>
+					</div>
+				</nav>
+			</header>
+			<DesktopSupportBanner />
+		</div>
 
 		<!-- <main>, not a div, so crawlers and HTML-to-text converters can tell the
 		     page body apart from the header and the footer. -->
@@ -136,6 +142,7 @@
 
 <script setup>
 import Logger from '@/components/Logger.vue';
+import DesktopSupportBanner from '@/components/DesktopSupportBanner.vue';
 import { useFeedback } from '@/composables/useFeedback';
 import { useDesktopSettings } from '@/composables/useDesktopSettings';
 
@@ -157,6 +164,24 @@ function onWordmarkClick(event) {
 		window.location.reload();
 	}
 }
+// The sticky top bar is 60px of header, or that plus the desktop support
+// banner. Modal overlays cannot paint over it (.app-content is its own
+// stacking context, see .export-popup-overlay), so they pad themselves clear
+// of it instead and need its real height. A ResizeObserver rather than a
+// one-off read: the banner gets dismissed, and the header wraps on narrow
+// windows.
+const topbarRef = ref(null);
+let topbarObserver = null;
+onMounted(() => {
+	if (!topbarRef.value || typeof ResizeObserver === 'undefined') return;
+	topbarObserver = new ResizeObserver(([entry]) => {
+		const h = Math.round(entry.contentRect.height);
+		document.documentElement.style.setProperty('--eise-topbar-h', `${h}px`);
+	});
+	topbarObserver.observe(topbarRef.value);
+});
+onBeforeUnmount(() => topbarObserver?.disconnect());
+
 const menuOpen = ref(false);
 const hamburgerRef = ref(null);
 const { openFeedback } = useFeedback();
@@ -257,10 +282,12 @@ watch(() => route.path, () => {
 		right: -420px;
 	}
 }
-.eise-header {
+.app-topbar {
 	position: sticky;
 	top: 0;
 	z-index: 20;
+}
+.eise-header {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;

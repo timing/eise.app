@@ -3442,7 +3442,7 @@ canvas {
 	inset: 0;
 	display: grid;
 	place-items: center;
-	padding: 72px 16px 52px;
+	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
 	box-sizing: border-box;
 	background: rgba(3, 16, 22, 0.6);
 	backdrop-filter: blur(3px);
@@ -3925,7 +3925,7 @@ canvas {
 	right: 0;
 	bottom: 0;
 	/* See .export-popup-overlay: below the sticky header, not behind it. */
-	padding: 72px 16px 52px;
+	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
 	box-sizing: border-box;
 	background: rgba(0, 0, 0, 0.6);
 	display: flex;
@@ -4029,7 +4029,7 @@ canvas {
 	right: 0;
 	bottom: 0;
 	/* See .export-popup-overlay: below the sticky header, not behind it. */
-	padding: 72px 16px 52px;
+	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
 	box-sizing: border-box;
 	background: rgba(0, 0, 0, 0.6);
 	display: flex;

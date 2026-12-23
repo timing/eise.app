@@ -977,6 +977,12 @@ html {
 	--eise-bright:       #eef5f7;
 	--eise-link:         #8fcfe0;
 	--eise-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+	/* Live height of the sticky top bar (header, plus the desktop support
+	   banner when it is up). Overlays pad by this so they open below it
+	   rather than under it - see .export-popup-overlay. Measured by
+	   layouts/default.vue; this value is the bare header. */
+	--eise-topbar-h: 60px;
 }
 html,body {
 	padding: 0;
