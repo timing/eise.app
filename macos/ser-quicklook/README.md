@@ -41,7 +41,8 @@ build/serthumb capture.ser --wb 0          # disable white balance
 ## See the preview without Quick Look
 
 ```bash
-build/previewshot capture.ser --width 680 --height 620 -o preview.png
+build/previewshot capture.ser --width 680 --height 620 -o preview.png   # spacebar panel
+build/previewshot capture.ser --width 270 --height 420 -o pane.png      # Finder preview pane
 ```
 
 Instantiates the real `SerPreviewViewController` offscreen, lays it out at a
@@ -49,6 +50,21 @@ given panel size and snapshots it, then prints the laid-out frame rect and warns
 if it overflows. The preview shipped once with a widescreen capture spilling out
 of the panel, which no amount of testing the thumbnail path would have caught,
 because there was no way to look at the preview at all.
+
+## What the panel does not draw
+
+The filename, the file size and the header's UTC capture time were all dropped:
+Finder draws each of them itself, around our view, in both the pane and the
+panel.
+
+Two layout changes were tried to use the space that freed up, and both were
+reverted. Centring the content vertically, and asking for a shorter box via
+`preferredContentSize`, can each leave the content taller than the box Finder
+actually draws, and this view is clipped rather than scrolled, so the symptom
+is the TOP of the capture cut off. Blank panel under the table is the better
+failure. The table also acts as a brake: its height is subtracted before the
+frame is sized, so a long table keeps the frame small enough to stay inside
+whatever box we are given.
 
 ## Test the real Quick Look path
 

@@ -59,21 +59,45 @@ let controller = SerPreviewViewController()
 let view = controller.view
 view.frame = NSRect(x: 0, y: 0, width: width, height: height)
 
-let semaphore = DispatchSemaphore(value: 0)
-controller.preparePreviewOfFile(at: URL(fileURLWithPath: path)) { _ in semaphore.signal() }
-_ = semaphore.wait(timeout: .now() + 30)
+// Pin the view with real constraints rather than just a frame. A root view
+// with no superview is not size-constrained by the layout engine: setting the
+// frame alone let a long filename stretch the title to 405pt inside a 270pt
+// panel and, through the shared centre, slide every other view to the right.
+// The snapshot then showed an overflow Quick Look itself would never produce,
+// which is worse than useless in a tool whose job is to catch exactly that.
+//
+// Hosting it inside a container view was tried first, as the closest match to
+// how Quick Look loads an extension. Offscreen it does not hold: the pins to
+// the container lose to the view's own size and the harness measures a panel
+// neither side asked for.
+view.translatesAutoresizingMaskIntoConstraints = false
+let panelWidth = view.widthAnchor.constraint(equalToConstant: width)
+let panelHeight = view.heightAnchor.constraint(equalToConstant: height)
+NSLayoutConstraint.activate([panelWidth, panelHeight])
 
 // Quick Look supplies a panel background; an offscreen view has none, and
 // cacheDisplay would otherwise produce dark label text on transparent pixels.
 view.wantsLayer = true
 view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 
-// Twice: the first pass runs viewDidLayout, which recomputes the image size
-// constraints, and the second applies them.
-view.needsLayout = true
-view.layoutSubtreeIfNeeded()
-view.needsLayout = true
-view.layoutSubtreeIfNeeded()
+let semaphore = DispatchSemaphore(value: 0)
+controller.preparePreviewOfFile(at: URL(fileURLWithPath: path)) { _ in semaphore.signal() }
+_ = semaphore.wait(timeout: .now() + 30)
+
+// Settle the layout. Each pass runs viewDidLayout, which may change the image
+// size constants (and, the first time, which of the two layouts is on screen),
+// and a changed constant needs another pass to take effect.
+func settle() {
+    for _ in 0..<6 {
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        if !view.needsLayout { break }
+    }
+}
+settle()
+
+let shownHeight = view.bounds.height
+
 
 guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
     fail("could not allocate a bitmap for the view")
@@ -91,16 +115,16 @@ do {
 
 // Report the laid-out frame rect, which is what the overflow bug was about.
 let imageFrame = controller.previewImageFrame
-print("panel:  \(Int(width))x\(Int(height))  (root is \(Int(view.frame.width))x\(Int(view.frame.height)))")
+print("panel:  \(Int(width))x\(Int(height))")
 print("image:  \(Int(imageFrame.width))x\(Int(imageFrame.height))"
       + " at (\(Int(imageFrame.minX)), \(Int(imageFrame.minY)))")
 if imageFrame.minX < -0.5 || imageFrame.maxX > width + 0.5 {
     print("        WARNING: overflows the panel horizontally")
 }
-if imageFrame.minY < -0.5 || imageFrame.maxY > height + 0.5 {
+if imageFrame.minY < -0.5 || imageFrame.maxY > shownHeight + 0.5 {
     print("        WARNING: overflows the panel vertically (top gets clipped)")
 }
 let content = controller.previewContentHeight
-print("content: \(Int(content))pt of \(Int(height))pt panel"
-      + (content > height + 0.5 ? "   WARNING: taller than the panel" : ""))
+print("content: \(Int(content))pt of \(Int(shownHeight))pt panel"
+      + (content > shownHeight + 0.5 ? "   WARNING: taller than the panel" : ""))
 print("wrote:  \(outPath)")

@@ -6,6 +6,10 @@
 //  and telescope are what decide whether a capture is worth stacking, and SER
 //  carries all of them in its first 178 bytes.
 //
+//  The filename is deliberately not drawn: Finder puts it under the card in
+//  the preview pane and in the panel's title bar, so repeating it only cost
+//  the frame height.
+//
 //  The view is built in code rather than a xib so the bundle can be assembled
 //  with swiftc alone, with no Xcode and no nib compilation step. Run
 //  `build/previewshot <file.ser>` to see the layout without Quick Look.
@@ -23,7 +27,6 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
 
 
     private let imageView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
     private let metadataGrid = NSGridView(numberOfColumns: 2, rows: 0)
     private let errorLabel = NSTextField(labelWithString: "")
 
@@ -50,11 +53,6 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
             imageView.setContentHuggingPriority(.defaultLow, for: axis)
         }
 
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingMiddle
-        titleLabel.alignment = .center
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
         metadataGrid.columnSpacing = 16
         metadataGrid.rowSpacing = 4
         metadataGrid.column(at: 0).xPlacement = .trailing
@@ -67,7 +65,6 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 680, height: 620))
         root.addSubview(imageView)
-        root.addSubview(titleLabel)
         root.addSubview(metadataGrid)
         root.addSubview(errorLabel)
 
@@ -84,12 +81,7 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
             imageWidth,
             imageHeight,
 
-            titleLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 14),
-            titleLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            titleLabel.leadingAnchor.constraint(
-                greaterThanOrEqualTo: root.leadingAnchor, constant: 20),
-
-            metadataGrid.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
+            metadataGrid.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 14),
             metadataGrid.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             metadataGrid.leadingAnchor.constraint(
                 greaterThanOrEqualTo: root.leadingAnchor, constant: 20),
@@ -97,7 +89,7 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
                 lessThanOrEqualTo: root.bottomAnchor, constant: -16),
 
             errorLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            errorLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 24),
+            errorLabel.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 24),
         ])
 
         view = root
@@ -126,8 +118,7 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
         let availableWidth = max(0, view.bounds.width - 32)
 
         // Vertical room left once the text below the frame has taken its share.
-        let chrome = 16 + 14 + titleLabel.fittingSize.height
-            + 12 + metadataGrid.fittingSize.height + 16
+        let chrome = 16 + 14 + metadataGrid.fittingSize.height + 16
         // No floor here on purpose: a floor that does not fit clips the top of
         // the frame, and a small image beats a cropped one.
         let availableHeight = max(0, view.bounds.height - chrome)
@@ -149,7 +140,6 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
             let ser = try SerFile(url: url)
             let cgImage = try ser.renderImage(maxDimension: 1024)
 
-            titleLabel.stringValue = url.lastPathComponent
             setImage(cgImage)
             populate(rows: ser.summaryRows)
             errorLabel.isHidden = true
@@ -158,7 +148,6 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
             // A readable header with an unreadable frame still deserves a panel,
             // so the message goes on screen rather than into a silent failure
             // that renders as an empty preview.
-            titleLabel.stringValue = url.lastPathComponent
             errorLabel.stringValue = error.localizedDescription
             errorLabel.isHidden = false
             imageView.isHidden = true
@@ -174,8 +163,7 @@ final class SerPreviewViewController: NSViewController, QLPreviewingController {
     /// Total height the laid-out content wants, so previewshot can assert it
     /// fits the pane instead of being silently clipped.
     var previewContentHeight: CGFloat {
-        16 + imageHeight.constant + 14 + titleLabel.fittingSize.height
-            + 12 + metadataGrid.fittingSize.height + 16
+        16 + imageHeight.constant + 14 + metadataGrid.fittingSize.height + 16
     }
 
     private func setImage(_ cgImage: CGImage) {

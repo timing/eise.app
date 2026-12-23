@@ -6,6 +6,12 @@
 //  yields a real duration and frame rate. For deciding which of forty captures
 //  is worth stacking, that panel matters more than the image does.
 //
+//  Not listed here: the file size and the header's UTC capture time. Finder
+//  draws both itself, immediately above and below our view ("SER astronomical
+//  capture - 6,77 GB", then Created in the Information section), and in a pane
+//  where the table takes its height before the frame does, each row costs the
+//  capture pixels.
+//
 
 import Foundation
 
@@ -28,17 +34,10 @@ extension SerFile {
             rows.append(.init(label: "Duration",
                               value: String(format: "%@ at %.1f fps", Self.clock(duration), fps)))
         }
-        if let date = meta.utcDate {
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            f.timeZone = TimeZone(identifier: "UTC")
-            rows.append(.init(label: "Captured", value: f.string(from: date) + " UTC"))
-        }
         if !meta.instrument.isEmpty { rows.append(.init(label: "Camera", value: meta.instrument)) }
         if !meta.telescope.isEmpty { rows.append(.init(label: "Telescope", value: meta.telescope)) }
         if !meta.observer.isEmpty { rows.append(.init(label: "Observer", value: meta.observer)) }
 
-        rows.append(.init(label: "Size", value: Self.bytes(fileSize)))
         return rows
     }
 
@@ -52,11 +51,5 @@ extension SerFile {
         let total = Int(seconds.rounded())
         if total >= 60 { return String(format: "%d:%02d", total / 60, total % 60) }
         return String(format: "%.1fs", seconds)
-    }
-
-    private static func bytes(_ n: Int) -> String {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f.string(fromByteCount: Int64(n))
     }
 }
