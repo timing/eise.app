@@ -61,6 +61,12 @@ const MIGRATIONS = [
   // needing a hand-maintained rank column.
   `ALTER TABLE submissions ADD COLUMN top_pick_at INTEGER`,
   `CREATE INDEX IF NOT EXISTS idx_submissions_top_pick ON submissions(top_pick_at DESC)`,
+  // Which guard let this upload through: 'token' for the normal path, or
+  // 'electron-grace' for a desktop client too old to send one. The only way
+  // to know when the grace window in src/uploadToken.js can be deleted;
+  // read it with scripts/upload-auth-census.mjs. NULL on rows predating the
+  // guards entirely.
+  `ALTER TABLE submissions ADD COLUMN upload_auth TEXT`,
 ];
 
 export function createDb(env) {

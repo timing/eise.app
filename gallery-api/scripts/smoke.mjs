@@ -1,28 +1,11 @@
+import { pngOfSize, WEBP_1X1, uploadHeaders } from './lib/fixtures.mjs';
+
 const BASE = process.env.BASE || 'http://localhost:8787';
 // ADMIN stays supported, but falling back to the ADMIN_USER/ADMIN_PASS pair
 // means `node --env-file=.env scripts/smoke.mjs` just works, instead of
 // needing .env sourced into the shell first only to re-join the two halves.
 const ADMIN = process.env.ADMIN
   || (process.env.ADMIN_PASS ? `${process.env.ADMIN_USER || 'admin'}:${process.env.ADMIN_PASS}` : 'admin:change-me');
-
-const PNG_1x1 = new Uint8Array([
-  0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,
-  0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,
-  0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,
-  0x08,0x06,0x00,0x00,0x00,0x1f,0x15,0xc4,0x89,
-  0x00,0x00,0x00,0x0d,0x49,0x44,0x41,0x54,
-  0x78,0x9c,0x63,0xfa,0xcf,0x00,0x00,0x00,0x02,0x00,0x01,
-  0xe5,0x27,0xde,0xfc,
-  0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,0x42,0x60,0x82,
-]);
-
-const WEBP_1x1 = new Uint8Array([
-  0x52,0x49,0x46,0x46, 0x1a,0x00,0x00,0x00,
-  0x57,0x45,0x42,0x50,
-  0x56,0x50,0x38,0x4c, 0x0d,0x00,0x00,0x00,
-  0x2f,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
-  0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,
-]);
 
 function ok(label, res, body) {
   console.log(`${res.ok ? 'OK ' : 'FAIL'} ${res.status} ${label}${body ? ' → ' + JSON.stringify(body).slice(0, 200) : ''}`);
@@ -35,10 +18,13 @@ fd.set('title', 'Jupiter and Ganymede');
 fd.set('description', 'automated');
 fd.set('astrobin_url', 'https://astrobin.com/users/smoketester/');
 fd.set('captured_at', '2026-08-01');
-fd.set('image', new Blob([PNG_1x1], { type: 'image/png' }), 'full.png');
-fd.set('thumb', new Blob([WEBP_1x1], { type: 'image/webp' }), 'thumb.webp');
+// 32x32 rather than the 1x1 this used to send: the API now has a floor on
+// the short side (MIN_IMAGE_SIDE in src/index.js).
+fd.set('image', new Blob([pngOfSize(32, 32)], { type: 'image/png' }), 'full.png');
+fd.set('thumb', new Blob([WEBP_1X1], { type: 'image/webp' }), 'thumb.webp');
 
-const submit = await fetch(`${BASE}/submissions`, { method: 'POST', body: fd });
+const headers = await uploadHeaders(fetch, BASE);
+const submit = await fetch(`${BASE}/submissions`, { method: 'POST', body: fd, headers });
 const submitBody = await submit.json();
 ok('POST /submissions', submit, submitBody);
 const id = submitBody.id;

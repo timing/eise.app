@@ -8,6 +8,7 @@ import { createAnalyticsDb, initAnalyticsSchema } from './analytics/db.js';
 import { createAnalyticsRoutes } from './analytics/routes.js';
 import { createAnalyticsAdminRoutes } from './analytics/adminRoutes.js';
 import { signRoleToken, roleCookieHeader } from './analytics/roleCookie.js';
+import { signUploadToken, verifyUploadToken, electronGraceActive, UPLOAD_TOKEN_TTL_SEC } from './uploadToken.js';
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const WEBP_MAGIC_RIFF = [0x52, 0x49, 0x46, 0x46];
@@ -67,6 +68,19 @@ const PUBLIC_COLS = `id, name, title, description, astrobin_url, image_path, thu
   created_at, approved_at, captured_at, featured_at, top_pick_at, width, height,
   pipeline, provenance_source, stack_settings_json, post_settings_json, slug`;
 
+// The floor on an uploaded image, in pixels on the short side. It can only
+// sit this low: the gallery is planetary, and a tight crop of Neptune or
+// Uranus is genuinely tiny. Measured against the 155 approved rows on
+// 2026-12-24, the smallest ever approved is a 16x16 "Neptune and Triton", and
+// a dozen more sit under 60px. So this is not a quality bar, it is a
+// placeholder filter: it rejects the 1x1 and 4x4 PNGs a prober posts while
+// touching nothing anyone has actually published.
+//
+// There is deliberately no minimum BYTE size to go with it. A real 16x16 PNG
+// is a few hundred bytes, so any byte floor low enough to be safe would be
+// too low to exclude anything.
+const MIN_IMAGE_SIDE = 16;
+
 // A row, not a second gallery. The admin picking more than this many is a
 // mistake rather than an intent, and the first page already carries 60
 // thumbnails before the picks are added to it.
@@ -123,9 +137,31 @@ export function createApp(env, deps = {}) {
   app.use('*', cors({
     origin: origins,
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'X-Session-Id'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Session-Id', 'X-Upload-Token'],
     credentials: true,
   }));
+
+  // CORS alone does not protect a write. A multipart form POST is a "simple"
+  // request, so a page on any origin can fire one at /submissions with no
+  // preflight; the browser hides the reply from it, but the row is already
+  // written. The two checks below are what actually refuse that, and neither
+  // needs a server-rendered form - this site is statically generated, so
+  // there is no per-request HTML to stamp a synchronizer token into.
+  //
+  // 1. Origin, checked here. Browsers set it on every cross-origin POST and
+  //    page script cannot change it. A non-browser caller can send anything,
+  //    or nothing, which is why it is only half the answer.
+  // 2. The X-Upload-Token header, see src/uploadToken.js. Requiring a custom
+  //    header is what forces the preflight that the origin list then fails.
+  function originAllowed(c) {
+    const origin = c.req.header('origin');
+    // No Origin at all is a non-browser caller (the smoke script, curl). The
+    // upload token is the only gate on those, by design.
+    if (!origin) return true;
+    return origins.includes('*') || origins.includes(origin);
+  }
+
+  const uploadSecret = env.ANALYTICS_SALT || 'change-me-in-production';
 
   const analyticsDb = createAnalyticsDb(env);
   if (analyticsDb) {
@@ -134,7 +170,30 @@ export function createApp(env, deps = {}) {
 
   app.get('/health', c => c.json({ ok: true }));
 
+  // Handed out to anyone who asks: there is no account to check it against.
+  // Registered before GET /submissions/:slug so the slug route cannot swallow
+  // it. See src/uploadToken.js for what this does and does not buy.
+  app.get('/submissions/token', async c => {
+    if (!originAllowed(c)) return c.json({ error: 'bad origin' }, 403);
+    const token = await signUploadToken(uploadSecret, clientIp(c));
+    return c.json({ token, expires_in: UPLOAD_TOKEN_TTL_SEC });
+  });
+
   app.post('/submissions', async c => {
+    // Both guards run before parseBody(): a rejected caller should not get to
+    // make us buffer 20MB first.
+    if (!originAllowed(c)) return c.json({ error: 'bad origin' }, 403);
+    const ip = clientIp(c);
+    // Which guard let this through, recorded on the row. A desktop client
+    // older than the token gets in on its origin alone until the grace window
+    // in uploadToken.js closes; everyone else needs a token.
+    const uploadAuth = await verifyUploadToken(uploadSecret, c.req.header('x-upload-token'), ip)
+      ? 'token'
+      : electronGraceActive(c.req.header('origin')) ? 'electron-grace' : null;
+    if (!uploadAuth) {
+      return c.json({ error: 'Upload token missing or expired. Reload the page and try again.' }, 403);
+    }
+
     const body = await c.req.parseBody();
     const name = (body.name || '').toString().trim();
     const title = (body.title || '').toString().trim();
@@ -156,7 +215,6 @@ export function createApp(env, deps = {}) {
     if (image.size > maxImageBytes) return c.json({ error: 'image too large' }, 400);
     if (thumb.size > maxThumbBytes) return c.json({ error: 'thumb too large' }, 400);
 
-    const ip = clientIp(c);
     if (ip) {
       const since = Date.now() - rateLimitWindowMs;
       const recent = await db.execute({
@@ -174,6 +232,12 @@ export function createApp(env, deps = {}) {
     if (!isPng(imageBytes)) return c.json({ error: 'image must be PNG' }, 400);
     if (!isWebp(thumbBytes)) return c.json({ error: 'thumb must be WebP' }, 400);
 
+    const { width, height } = pngDimensions(imageBytes);
+    if (!width || !height) return c.json({ error: 'could not read image dimensions' }, 400);
+    if (width < MIN_IMAGE_SIDE || height < MIN_IMAGE_SIDE) {
+      return c.json({ error: `image must be at least ${MIN_IMAGE_SIDE}x${MIN_IMAGE_SIDE} pixels` }, 400);
+    }
+
     const id = randId();
     const imagePath = `${id}/full.png`;
     const thumbPath = `${id}/thumb.webp`;
@@ -181,7 +245,6 @@ export function createApp(env, deps = {}) {
     await storage.put(thumbPath, thumbBytes, 'image/webp');
 
     const createdAt = Date.now();
-    const { width, height } = pngDimensions(imageBytes);
     // Minted at publish, not at approval: the URL is then fixed from the moment
     // the row exists, so nothing that links to it can ever point at a slug the
     // row later changes out from under.
@@ -190,9 +253,9 @@ export function createApp(env, deps = {}) {
       return hit.rows.length > 0;
     });
     await db.execute({
-      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug)
-            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'client', ?, ?, ?)`,
-      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height, pipeline, stackSettings, postSettings, slug],
+      sql: `INSERT INTO submissions (id, name, title, description, astrobin_url, status, image_path, thumb_path, created_at, captured_at, ip, width, height, pipeline, provenance_source, stack_settings_json, post_settings_json, slug, upload_auth)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'client', ?, ?, ?, ?)`,
+      args: [id, name, title || null, description || null, astrobinUrl || null, imagePath, thumbPath, createdAt, capturedAt || null, ip, width, height, pipeline, stackSettings, postSettings, slug, uploadAuth],
     });
 
     return c.json({ id, status: 'pending' }, 201);

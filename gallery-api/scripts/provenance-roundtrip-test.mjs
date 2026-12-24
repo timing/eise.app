@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { createApp } from '../src/index.js';
+import { pngOfSize, WEBP_1X1, uploadHeaders } from './lib/fixtures.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'eise-gallery-'));
 const env = {
@@ -36,13 +37,8 @@ const check = (name, cond, extra = '') => {
 	console.log(`  FAIL ${name}${extra ? ` — ${extra}` : ''}`);
 };
 
-// Smallest valid 1x1 PNG and WebP, so the format guards pass.
-const PNG_1X1 = Buffer.from(
-	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-	'base64');
-const WEBP_1X1 = Buffer.from(
-	'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==',
-	'base64');
+// Clears MIN_IMAGE_SIDE in src/index.js; the thumb is only magic-checked.
+const PNG_16X16 = pngOfSize(16, 16);
 
 // The node client, not the web one src/db.js imports: only this one opens a
 // local file. createApp takes deps.db for exactly this case.
@@ -55,9 +51,11 @@ async function submit(fields) {
 	fd.set('name', 'Tester');
 	fd.set('title', 'Saturn');
 	for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-	fd.set('image', new Blob([PNG_1X1], { type: 'image/png' }), 'stack.png');
+	fd.set('image', new Blob([PNG_16X16], { type: 'image/png' }), 'stack.png');
 	fd.set('thumb', new Blob([WEBP_1X1], { type: 'image/webp' }), 'thumb.webp');
-	const res = await app.fetch(new Request('http://x/submissions', { method: 'POST', body: fd }));
+	const res = await app.fetch(new Request('http://x/submissions', {
+		method: 'POST', body: fd, headers: await uploadHeaders(app.fetch, 'http://x'),
+	}));
 	return { status: res.status, body: await res.json() };
 }
 

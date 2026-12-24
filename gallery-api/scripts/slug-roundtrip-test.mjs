@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { createApp } from '../src/index.js';
 import { buildSlug, slugify, slugIdPrefix } from '../src/slug.js';
+import { pngOfSize, WEBP_1X1, uploadHeaders } from './lib/fixtures.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'eise-slug-'));
 const env = {
@@ -32,10 +33,7 @@ const check = (name, cond, extra = '') => {
 	console.log(`  FAIL ${name}${extra ? ` — ${extra}` : ''}`);
 };
 
-const PNG_1X1 = Buffer.from(
-	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-	'base64');
-const WEBP_1X1 = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+const PNG_16X16 = pngOfSize(16, 16);
 
 const db = createClient({ url: `file:${join(dir, 'test.db')}` });
 const app = createApp(env, { db });
@@ -46,9 +44,11 @@ async function publish(title, name) {
 	const fd = new FormData();
 	fd.set('name', name);
 	if (title) fd.set('title', title);
-	fd.set('image', new Blob([PNG_1X1], { type: 'image/png' }), 'stack.png');
+	fd.set('image', new Blob([PNG_16X16], { type: 'image/png' }), 'stack.png');
 	fd.set('thumb', new Blob([WEBP_1X1], { type: 'image/webp' }), 'thumb.webp');
-	const res = await app.fetch(new Request('http://x/submissions', { method: 'POST', body: fd }));
+	const res = await app.fetch(new Request('http://x/submissions', {
+		method: 'POST', body: fd, headers: await uploadHeaders(app.fetch, 'http://x'),
+	}));
 	const body = await res.json();
 	await app.fetch(new Request(`http://x/admin/submissions/${body.id}/approve`, {
 		method: 'POST', headers: { Authorization: auth },
@@ -124,9 +124,11 @@ try {
 	const fd = new FormData();
 	fd.set('name', 'Pending Person');
 	fd.set('title', 'Secret Mars');
-	fd.set('image', new Blob([PNG_1X1], { type: 'image/png' }), 'stack.png');
+	fd.set('image', new Blob([PNG_16X16], { type: 'image/png' }), 'stack.png');
 	fd.set('thumb', new Blob([WEBP_1X1], { type: 'image/webp' }), 'thumb.webp');
-	const pendingId = (await (await app.fetch(new Request('http://x/submissions', { method: 'POST', body: fd }))).json()).id;
+	const pendingId = (await (await app.fetch(new Request('http://x/submissions', {
+		method: 'POST', body: fd, headers: await uploadHeaders(app.fetch, 'http://x'),
+	}))).json()).id;
 	check('pending row still got a slug', !!(await slugOf(pendingId)));
 	check('but its page 404s', (await get(await slugOf(pendingId))).status === 404);
 

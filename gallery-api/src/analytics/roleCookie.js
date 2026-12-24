@@ -1,30 +1,7 @@
+import { hmacSha256, safeEqual } from '../hmac.js';
+
 export const ROLE_COOKIE = '_eise_role';
 const DEFAULT_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
-
-function b64url(bytes) {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/=+$/g, '').replace(/\+/g, '-').replace(/\//g, '_');
-}
-
-async function hmacSha256(secret, message) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
-  return b64url(new Uint8Array(sig));
-}
-
-function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 export async function signRoleToken(secret, role, maxAgeSec = DEFAULT_MAX_AGE_SEC) {
   const exp = Math.floor(Date.now() / 1000) + maxAgeSec;

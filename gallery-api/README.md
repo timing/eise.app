@@ -20,7 +20,8 @@ Storage falls back to `./uploads/` and DB to `./gallery.db` when Bunny env vars 
 ## Endpoints
 
 Public:
-- `POST /submissions` — multipart: `name`, `description`, `astrobin_url`, `image` (PNG), `thumb` (WebP)
+- `GET /submissions/token` — an upload token, valid 10 minutes, bound to the caller's IP
+- `POST /submissions` — multipart: `name`, `description`, `astrobin_url`, `image` (PNG, at least 16x16), `thumb` (WebP). Requires the token in an `X-Upload-Token` header, and an `Origin` on the CORS list if one is sent at all. Desktop clients (`Origin: app://eise`) are exempt from the token until 2027-06-01, because their web content lags by months; `scripts/upload-auth-census.mjs` says whether that exemption is still in use
 - `GET /submissions` — approved list
 
 Admin (HTTP Basic Auth: `ADMIN_USER` / `ADMIN_PASS`):

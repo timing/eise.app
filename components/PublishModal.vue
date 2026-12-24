@@ -239,6 +239,25 @@ onBeforeUnmount(() => {
 	if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
 });
 
+// The API will only accept an upload that carries one of these. Fetched here
+// rather than when the dialog opens, so the ten minute window covers the
+// upload itself and never expires under a dialog someone left sitting open.
+//
+// Sent as a HEADER, which is the part that matters: it makes the POST a
+// non-simple CORS request, so a page on another origin cannot fire the upload
+// at all. Failure is not fatal here - the server decides whether a tokenless
+// upload is allowed - so a deploy of this file ahead of the API does not take
+// publishing down.
+async function uploadToken() {
+	try {
+		const res = await fetch(`${API_BASE}/submissions/token`);
+		if (!res.ok) return null;
+		return (await res.json()).token || null;
+	} catch {
+		return null;
+	}
+}
+
 async function submit() {
 	if (!chosenPipeline.value) {
 		error.value = 'Please say how this image was made';
@@ -266,7 +285,12 @@ async function submit() {
 		fd.set('pipeline', provenance.pipeline);
 		fd.set('stack_settings', provenance.stack_settings);
 		fd.set('post_settings', provenance.post_settings);
-		const res = await fetch(`${API_BASE}/submissions`, { method: 'POST', body: fd });
+		const token = await uploadToken();
+		const res = await fetch(`${API_BASE}/submissions`, {
+			method: 'POST',
+			body: fd,
+			headers: token ? { 'X-Upload-Token': token } : undefined,
+		});
 		if (!res.ok) {
 			const body = await res.json().catch(() => ({}));
 			throw new Error(body.error || `Upload failed (${res.status})`);
