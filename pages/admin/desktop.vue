@@ -48,6 +48,11 @@
 
 		<section class="stat-row">
 			<div class="stat-card">
+				<div class="stat-label">Downloads</div>
+				<div class="stat-value">{{ totals.downloads.toLocaleString() }}</div>
+				<div class="stat-sub">{{ downloadSite || 'web' }} clicks</div>
+			</div>
+			<div class="stat-card">
 				<div class="stat-label">Installs seen</div>
 				<div class="stat-value">{{ totals.installs.toLocaleString() }}</div>
 				<div class="stat-sub">distinct install ids</div>
@@ -90,20 +95,36 @@
 					{{ s.label }}
 				</button>
 			</div>
-			<svg :width="chartW" :height="chartH" class="chart-svg">
-				<line v-for="(t, i) in yTicks" :key="'g' + i"
-					:x1="pad.left" :x2="chartW - pad.right" :y1="t.y" :y2="t.y" class="chart-grid" />
-				<text v-for="(t, i) in yTicks" :key="'yl' + i"
-					:x="pad.left - 6" :y="t.y + 4" class="chart-axis-label" text-anchor="end">{{ t.label }}</text>
-				<text v-for="(t, i) in xTicks" :key="'xl' + i"
-					:x="t.x" :y="chartH - pad.bottom + 16" class="chart-axis-label" text-anchor="middle">{{ t.label }}</text>
-				<path v-for="s in activeSeries" :key="s.key"
-					:d="linePath(s.key)" class="chart-line" :style="{ stroke: s.color }" />
-				<g v-for="s in activeSeries" :key="s.key + '-dots'">
-					<circle v-for="(p, i) in points(s.key)" :key="i"
-						:cx="p.x" :cy="p.y" r="2.5" :style="{ fill: s.color }" />
-				</g>
-			</svg>
+			<div class="chart-wrap" @mouseleave="dailyHoverIdx = null">
+				<svg :width="chartW" :height="chartH" class="chart-svg" @mousemove="onDailyHover">
+					<line v-for="(t, i) in yTicks" :key="'g' + i"
+						:x1="pad.left" :x2="chartW - pad.right" :y1="t.y" :y2="t.y" class="chart-grid" />
+					<text v-for="(t, i) in yTicks" :key="'yl' + i"
+						:x="pad.left - 6" :y="t.y + 4" class="chart-axis-label" text-anchor="end">{{ t.label }}</text>
+					<text v-for="(t, i) in xTicks" :key="'xl' + i"
+						:x="t.x" :y="chartH - pad.bottom + 16" class="chart-axis-label" text-anchor="middle">{{ t.label }}</text>
+					<line v-if="dailyHoverIdx !== null"
+						:x1="xAt(dailyHoverIdx)" :x2="xAt(dailyHoverIdx)"
+						:y1="pad.top" :y2="chartH - pad.bottom" class="chart-crosshair" />
+					<path v-for="s in activeSeries" :key="s.key"
+						:d="linePath(s.key)" class="chart-line" :style="{ stroke: s.color }" />
+					<g v-for="s in activeSeries" :key="s.key + '-dots'">
+						<circle v-for="(p, i) in points(s.key)" :key="i"
+							:cx="p.x" :cy="p.y" :r="dailyHoverIdx === i ? 4 : 2.5" :style="{ fill: s.color }" />
+					</g>
+				</svg>
+				<div v-if="dailyHoverIdx !== null && dailyHoverRows.length" class="chart-tooltip" :style="dailyTooltipStyle">
+					<div class="tt-head">{{ dailyHoverLabel }}</div>
+					<div v-for="row in dailyHoverRows" :key="row.key" class="tt-row">
+						<span class="legend-swatch" :style="{ background: row.color }"></span>
+						<span class="tt-label">
+							{{ row.label }}
+							<span v-if="row.sub" class="tt-sub">{{ row.sub }}</span>
+						</span>
+						<span class="tt-value">{{ row.value.toLocaleString() }}</span>
+					</div>
+				</div>
+			</div>
 		</section>
 		<div v-else-if="!loading && fetched" class="admin-msg">
 			No desktop events in this range.
@@ -218,6 +239,13 @@
 		</section>
 
 		<p class="footnote">
+			Downloads are <code>download</code> clicks on the website, so they come from
+			<code>{{ downloadSite || 'the web site' }}</code> rather than from
+			<code>{{ siteId }}</code>. A click is intent, not an install: it fires before
+			the file finishes and one person can click twice, so read it against new
+			installs as a shape, not as a conversion rate.
+		</p>
+		<p class="footnote">
 			Update events ship from 2026-12-18 on, so ranges before that show launches only.
 			<code>electron_launch</code> has carried <code>content_version</code> for far longer,
 			which is what the release table reads.
@@ -259,13 +287,17 @@ const fetched = ref(false);
 const error = ref('');
 
 const daily = ref([]);      // [{ bucket_ts, event_name, count, installs }]
+const downloads = ref([]);  // [{ bucket_ts, count, sessions }] - from the WEB site
+const downloadSite = ref('');
 const adoption = ref([]);   // [{ bucket_ts, release_date, opens, installs }]
 const releases = ref([]);
 const failures = ref([]);
 
 // Colours are the admin page's existing accent plus neutrals, not new brand
-// values: this surface is internal and already green-on-grey.
+// values: this surface is internal and already green-on-grey. Downloads get the
+// one off-ramp hue because they are the only series from a different site.
 const series = ref([
+	{ key: 'downloads', label: 'Downloads',      color: '#c98a1e', on: true },
 	{ key: 'launches',  label: 'Launches',       color: '#8CCF7E', on: true },
 	{ key: 'installs',  label: 'Active installs', color: '#4a8fd4', on: true },
 	{ key: 'new',       label: 'New installs',    color: '#7a5fc4', on: true },
@@ -284,28 +316,38 @@ const EVENT_TO_SERIES = {
 // Pivot the per-event rows into one object per bucket.
 const days = computed(() => {
 	const byBucket = new Map();
-	for (const row of daily.value) {
-		const ts = Number(row.bucket_ts);
+	const bucketAt = (ts) => {
 		if (!byBucket.has(ts)) {
-			byBucket.set(ts, { ts, launches: 0, installs: 0, new: 0, applied: 0, failed: 0 });
+			byBucket.set(ts, { ts, launches: 0, installs: 0, new: 0, applied: 0, failed: 0, downloads: 0, downloadSessions: 0 });
 		}
-		const bucket = byBucket.get(ts);
+		return byBucket.get(ts);
+	};
+	for (const row of daily.value) {
+		const bucket = bucketAt(Number(row.bucket_ts));
 		const key = EVENT_TO_SERIES[row.event_name];
 		if (key) bucket[key] += Number(row.count) || 0;
 		// Distinct installs only makes sense for launches; the update events are
 		// a subset of launches and would double-count a machine.
 		if (row.event_name === 'electron_launch') bucket.installs = Number(row.installs) || 0;
 	}
+	// Downloads come from the web site, so a day can have downloads and no
+	// desktop events at all - it has to be able to create its own bucket.
+	for (const row of downloads.value) {
+		const bucket = bucketAt(Number(row.bucket_ts));
+		bucket.downloads += Number(row.count) || 0;
+		bucket.downloadSessions += Number(row.sessions) || 0;
+	}
 	return [...byBucket.values()].sort((a, b) => a.ts - b.ts);
 });
 
 const totals = computed(() => {
-	const t = { launches: 0, firstLaunches: 0, applied: 0, failed: 0, installs: 0 };
+	const t = { launches: 0, firstLaunches: 0, applied: 0, failed: 0, installs: 0, downloads: 0 };
 	for (const d of days.value) {
 		t.launches += d.launches;
 		t.firstLaunches += d.new;
 		t.applied += d.applied;
 		t.failed += d.failed;
+		t.downloads += d.downloads;
 	}
 	// Installs across the whole range, not the sum of daily distincts.
 	t.installs = releases.value.reduce((sum, r) => sum + (Number(r.installs) || 0), 0);
@@ -386,6 +428,55 @@ const xTicks = computed(() => {
 		});
 	}
 	return ticks;
+});
+
+/* hover on the daily chart */
+
+// Shared by both charts: the svg is width-capped by CSS, so map the pointer
+// through its RENDERED width rather than assuming screen pixels equal viewBox
+// units, then snap to the nearest bucket.
+function hoverIndexFromEvent(e, n) {
+	if (!n) return null;
+	const rect = e.currentTarget.getBoundingClientRect();
+	const x = ((e.clientX - rect.left) / rect.width) * chartW;
+	const span = chartW - pad.left - pad.right;
+	const t = n <= 1 ? 0 : (x - pad.left) / span;
+	return Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))));
+}
+
+const dailyHoverIdx = ref(null);
+function onDailyHover(e) {
+	const idx = hoverIndexFromEvent(e, days.value.length);
+	if (idx !== null) dailyHoverIdx.value = idx;
+}
+const dailyHoverDay = computed(() =>
+	dailyHoverIdx.value === null ? null : days.value[dailyHoverIdx.value] || null);
+const dailyHoverLabel = computed(() => {
+	const d = dailyHoverDay.value;
+	return d ? new Date(d.ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+});
+// Only the series currently drawn: a hidden line has no value to report.
+const dailyHoverRows = computed(() => {
+	const d = dailyHoverDay.value;
+	if (!d) return [];
+	return activeSeries.value.map(serie => ({
+		key: serie.key,
+		label: serie.label,
+		color: serie.color,
+		value: d[serie.key] || 0,
+		// Clicks are intent, not people; the distinct-session count is the
+		// closer "how many" and is worth carrying next to it.
+		sub: serie.key === 'downloads' && d.downloadSessions
+			? `${d.downloadSessions.toLocaleString()} sessions` : '',
+	}));
+});
+const dailyTooltipStyle = computed(() => {
+	if (dailyHoverIdx.value === null) return {};
+	const x = xAt(dailyHoverIdx.value);
+	return {
+		left: `${(x / chartW) * 100}%`,
+		transform: x > chartW / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+	};
 });
 
 /* ---- release adoption (stacked wave) ---- */
@@ -513,15 +604,8 @@ const adoptionXTicks = computed(() => {
 /* hover */
 const hoverIdx = ref(null);
 function onAdoptionHover(e) {
-	const n = adoptionBuckets.value.length;
-	if (!n) return;
-	const rect = e.currentTarget.getBoundingClientRect();
-	// The svg is width-capped by CSS, so map through its rendered width rather
-	// than assuming screen pixels equal viewBox units.
-	const x = ((e.clientX - rect.left) / rect.width) * chartW;
-	const span = chartW - pad.left - pad.right;
-	const t = n <= 1 ? 0 : (x - pad.left) / span;
-	hoverIdx.value = Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))));
+	const idx = hoverIndexFromEvent(e, adoptionBuckets.value.length);
+	if (idx !== null) hoverIdx.value = idx;
 }
 const hoverLabel = computed(() => {
 	if (hoverIdx.value === null) return '';
@@ -610,6 +694,8 @@ async function fetchAll() {
 		if (!res.ok) throw new Error(`desktop failed (${res.status})`);
 		const body = await res.json();
 		daily.value = body.daily || [];
+		downloads.value = body.downloads || [];
+		downloadSite.value = body.download_site_id || '';
 		adoption.value = body.adoption || [];
 		releases.value = body.releases || [];
 		failures.value = body.failures || [];
@@ -704,6 +790,7 @@ onMounted(async () => {
 .tt-label { flex: 1 1 auto; }
 .tt-value { font-variant-numeric: tabular-nums; color: #111; }
 .tt-total { border-top: 1px solid #eee; margin-top: 4px; padding-top: 4px; font-weight: bold; }
+.tt-sub { color: #888; font-size: 11px; margin-left: 4px; }
 .legend-item.static { cursor: default; }
 
 .stats-table { width: 100%; border-collapse: collapse; margin-top: 8px; }

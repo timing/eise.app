@@ -990,6 +990,13 @@ export function createAnalyticsAdminRoutes({ db }) {
   // could have been spotted on day one had anyone queried it.
   app.get('/desktop', async c => {
     const site = siteId(c) || 'eise-electron';
+    // Downloads happen on the website, so they carry the web site_id. Map the
+    // desktop site to its web counterpart; any other selection is already a
+    // web site and reads its own downloads.
+    const downloadSiteParam = c.req.query('download_site_id');
+    const downloadSite = downloadSiteParam
+      ? String(downloadSiteParam).slice(0, 64)
+      : (site === 'eise-electron' ? 'eise-prod' : site);
     const { from, to } = parseRange(c);
     const inc = includeAdmin(c);
     const incBots = includeBots(c);
@@ -1085,19 +1092,43 @@ export function createAnalyticsAdminRoutes({ db }) {
       args: [site, from, to, ...guardArgs, limitArg(c, 50)],
     };
 
-    // One round trip, not four. Every statement is an independent chance to
+    // Download clicks, the step BEFORE any of the above exists: nobody can
+    // launch an install that was never downloaded. The event is fired by
+    // pages/download.vue on the WEB site, never on eise-electron, so this one
+    // statement deliberately reads a different site_id than its siblings.
+    // Clicks are intent, not installs - one person can click twice, and the
+    // event fires before the file finishes - so it is plotted next to
+    // electron_first_launch rather than compared against it.
+    const downloadsStmt = {
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               COUNT(*) AS count,
+               COUNT(DISTINCT session_id) AS sessions
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          AND event_name = 'download'
+          ${guard}
+        GROUP BY bucket_ts
+        ORDER BY bucket_ts ASC
+      `,
+      args: [downloadSite, from, to, ...guardArgs],
+    };
+
+    // One round trip, not five. Every statement is an independent chance to
     // roll one of this DB's multi-second spikes (see scripts/lib/db.mjs).
-    const [daily, adoption, releases, failures] = await db.batch(
-      [dailyStmt, adoptionStmt, releasesStmt, failuresStmt], 'read');
+    const [daily, adoption, releases, failures, downloads] = await db.batch(
+      [dailyStmt, adoptionStmt, releasesStmt, failuresStmt, downloadsStmt], 'read');
 
     return c.json({
       site_id: site,
+      download_site_id: downloadSite,
       range: { from, to },
       bucket_ms: bucketMs,
       daily: daily.rows,
       adoption: adoption.rows,
       releases: releases.rows,
       failures: failures.rows,
+      downloads: downloads.rows,
     });
   });
 
