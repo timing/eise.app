@@ -26,6 +26,7 @@
 					<NuxtLink to="/admin/stack-jobs" class="admin-tab" active-class="active">Stack jobs</NuxtLink>
 					<NuxtLink to="/admin/ab" class="admin-tab" active-class="active">A/B</NuxtLink>
 					<NuxtLink to="/admin/desktop" class="admin-tab" active-class="active">Desktop</NuxtLink>
+					<NuxtLink to="/admin/ratings" class="admin-tab" active-class="active">Ratings</NuxtLink>
 					<span class="admin-tabs-spacer" />
 					<button class="btn-secondary" @click="logout">Sign out</button>
 				</nav>

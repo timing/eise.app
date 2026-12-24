@@ -474,6 +474,20 @@
 				:disabled="ratingSubmitting"
 			></textarea>
 
+			<label class="rating-email-label" for="rating-email">
+				Leave your email address if you want help with this stack, or share other thoughts.
+			</label>
+			<input
+				id="rating-email"
+				v-model="ratingEmail"
+				class="rating-email"
+				type="email"
+				inputmode="email"
+				autocomplete="email"
+				placeholder="you@example.com (optional)"
+				:disabled="ratingSubmitting"
+			/>
+
 			<div class="rating-actions">
 				<button class="btn-primary" :disabled="!currentRating || ratingSubmitting" @click="submitRating">
 					{{ ratingSubmitting ? 'Sending...' : 'Send rating' }}
@@ -625,6 +639,10 @@ const showRatingPopup = ref(false);
 const currentRating = ref(0);
 const hoverRating = ref(0);
 const ratingComment = ref('');
+// Optional. Only reason it exists: a 1-star rating with "Missaligned" or
+// "SHows nothing" is a reproducible bug report we currently have no way to
+// reply to. Never required, never pre-filled.
+const ratingEmail = ref('');
 const ratingSubmitting = ref(false);
 const ratedJobIds = ref(new Set());
 
@@ -638,6 +656,7 @@ function openRatingPopup() {
 	currentRating.value = 0;
 	hoverRating.value = 0;
 	ratingComment.value = '';
+	ratingEmail.value = '';
 	showRatingPopup.value = true;
 	track('rate_open', { ...getTrackingContext(), source: 'toolbar' });
 }
@@ -653,11 +672,18 @@ async function submitRating() {
 	try {
 		const jobId = getStackJobId();
 		const comment = (ratingComment.value || '').trim().slice(0, 1000);
+		// Only send something that looks like an address. A stray character in
+		// the box should not land a junk row in the admin list, and sending
+		// nothing is always a valid outcome here.
+		const emailRaw = (ratingEmail.value || '').trim().slice(0, 254);
+		const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : '';
 		await track('stack_rating', {
 			...getTrackingContext(),
 			rating: currentRating.value,
 			comment: comment || null,
 			has_comment: comment.length > 0,
+			email: email || null,
+			has_email: email.length > 0,
 		});
 		if (jobId) {
 			const next = new Set(ratedJobIds.value);
@@ -3927,33 +3953,40 @@ canvas {
 	/* See .export-popup-overlay: below the sticky header, not behind it. */
 	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
 	box-sizing: border-box;
-	background: rgba(0, 0, 0, 0.6);
+	background: rgba(3, 16, 22, 0.6);
+	backdrop-filter: blur(3px);
 	display: flex;
 	justify-content: center;
 	align-items: center;
 	z-index: 1000;
 }
+/* Dark panel, same treatment as .export-popup — see the note there. */
 .rating-popup {
 	position: relative;
-	background: #fefefe;
-	color: #333;
-	border-radius: 10px;
-	padding: 25px 30px;
-	max-width: 400px;
-	width: 90%;
+	background: var(--eise-panel);
+	border: 1px solid var(--eise-panel-border);
+	color: var(--eise-body);
+	border-radius: 14px;
+	padding: 22px 24px 24px;
+	max-width: 440px;
+	width: 100%;
+	max-height: 100%;
+	overflow-y: auto;
 	box-sizing: border-box;
-	box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+	box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
 }
 .rating-popup h3 {
-	margin: 0 0 15px 0;
-	color: #333;
+	margin: 0 0 6px;
 	font-size: 18px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--eise-bright);
 }
 .rating-stars {
 	display: flex;
 	justify-content: center;
 	gap: 4px;
-	margin: 20px 0;
+	margin: 22px 0 18px;
 }
 .star-btn {
 	background: transparent;
@@ -3962,7 +3995,7 @@ canvas {
 	font-size: 40px;
 	line-height: 1;
 	padding: 4px 6px;
-	color: #ccc;
+	color: var(--eise-panel-border);
 	transition: color 0.15s, transform 0.1s;
 }
 .star-btn:hover,
@@ -3974,23 +4007,83 @@ canvas {
 }
 .rating-comment {
 	width: 100%;
-	padding: 10px;
-	border: 1px solid #ccc;
-	border-radius: 5px;
+	padding: 10px 11px;
+	background: rgba(255, 255, 255, 0.05);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 7px;
+	color: var(--eise-bright);
 	font-size: 14px;
 	font-family: inherit;
 	box-sizing: border-box;
 	resize: vertical;
 	min-height: 80px;
 }
-.rating-comment:focus {
+.rating-comment::placeholder,
+.rating-email::placeholder {
+	color: var(--eise-muted);
+}
+.rating-email-label {
+	display: block;
+	margin: 14px 0 6px;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--eise-muted-2);
+	text-align: left;
+}
+.rating-email {
+	width: 100%;
+	height: 38px;
+	padding: 0 11px;
+	background: rgba(255, 255, 255, 0.05);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 7px;
+	color: var(--eise-bright);
+	font-size: 14px;
+	font-family: inherit;
+	box-sizing: border-box;
+}
+
+.rating-comment:focus,
+.rating-email:focus {
 	outline: none;
-	border-color: #8CCF7E;
+	border-color: rgba(217, 169, 74, 0.6);
 }
 .rating-actions {
 	display: flex;
-	justify-content: center;
-	margin-top: 15px;
+	justify-content: flex-end;
+	margin-top: 18px;
+}
+/* Send button: the export modal's primary CTA, not the global light-theme
+   .btn-primary, which renders as a grey slab on this panel. */
+.rating-actions .btn-primary {
+	height: 40px;
+	padding: 0 18px;
+	border-radius: 7px;
+	background: var(--eise-gilt);
+	border: 1px solid transparent;
+	color: var(--eise-panel);
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color 0.15s;
+}
+.rating-actions .btn-primary:hover:not(:disabled) { background: #f3d290; }
+.rating-actions .btn-primary:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+/* The shared .popup-close-x is light-themed for the help popup, which is still
+   light. Scope the dark variant to this panel rather than changing the shared
+   rule, same reason .modal-head overrides it for the export modal. */
+.rating-popup .popup-close-x {
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 7px;
+	color: var(--eise-on-dark);
+}
+.rating-popup .popup-close-x:hover {
+	background: rgba(255, 255, 255, 0.07);
+	color: var(--eise-bright);
 }
 .export-popup,
 .help-popup { position: relative; }
