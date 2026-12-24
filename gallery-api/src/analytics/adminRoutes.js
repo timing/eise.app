@@ -7,11 +7,23 @@ const MAX_LIMIT = 500;
 // single late-night visit (23:00 to 03:00) doesn't split into two.
 const RETURNING_GAP_MS = 8 * 60 * 60 * 1000;
 
+// Where donations go. Every "buy me a coffee" link on the site points here,
+// so the Monetization report is this one host filtered out of click_ext.
+const DONATE_HOST = 'buymeacoffee.com';
+
 function parseRange(c) {
   const now = Date.now();
-  const from = Number(c.req.query('from')) || (now - 30 * 24 * 60 * 60 * 1000);
-  const to = Number(c.req.query('to')) || now;
-  return { from, to };
+  // Number.isFinite, not `||`: from=0 is a legitimate "since the epoch" and
+  // would otherwise fall through to the 30-day default, which is exactly the
+  // range an all-time view is asking NOT to get.
+  const num = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && v !== '' && v != null ? n : fallback;
+  };
+  return {
+    from: num(c.req.query('from'), now - 30 * 24 * 60 * 60 * 1000),
+    to: num(c.req.query('to'), now),
+  };
 }
 
 function siteId(c) {
@@ -701,6 +713,7 @@ export function createAnalyticsAdminRoutes({ db }) {
         SELECT ts,
                CAST(json_extract(props_json, '$.rating') AS INTEGER) AS rating,
                json_extract(props_json, '$.comment')       AS comment,
+               json_extract(props_json, '$.email')         AS email,
                json_extract(props_json, '$.file_type')     AS file_type,
                json_extract(props_json, '$.reader')        AS reader,
                json_extract(props_json, '$.stacking_mode') AS stacking_mode,
@@ -987,7 +1000,7 @@ export function createAnalyticsAdminRoutes({ db }) {
 
     // One row per bucket per event, pivoted client-side. Distinct user_id is
     // installs rather than launches: a machine opened five times is one.
-    const daily = await db.execute({
+    const dailyStmt = {
       sql: `
         SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
                event_name,
@@ -1003,7 +1016,27 @@ export function createAnalyticsAdminRoutes({ db }) {
         ORDER BY bucket_ts ASC
       `,
       args: [site, from, to, ...guardArgs],
-    });
+    };
+
+    // Launches split by the release each one was running: the adoption wave.
+    // content_version is an ISO timestamp, cut to its DATE here - several
+    // bundles can go out on one day and plotting each separately turns the
+    // wave into confetti without changing what it says.
+    const adoptionStmt = {
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               substr(json_extract(props_json, '$.content_version'), 1, 10) AS release_date,
+               COUNT(*) AS opens,
+               COUNT(DISTINCT user_id) AS installs
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          AND event_name = 'electron_launch'
+          ${guard}
+        GROUP BY bucket_ts, release_date
+        ORDER BY bucket_ts ASC
+      `,
+      args: [site, from, to, ...guardArgs],
+    };
 
     // What each install is RUNNING, taken from its most recent launch in the
     // range. Counting every launch instead would let one busy machine look
@@ -1021,7 +1054,7 @@ export function createAnalyticsAdminRoutes({ db }) {
         ${guard}
     `;
 
-    const releases = await db.execute({
+    const releasesStmt = {
       sql: `
         SELECT content_version, app_version, platform, arch, COUNT(*) AS installs
         FROM (${latestPerInstall})
@@ -1031,11 +1064,11 @@ export function createAnalyticsAdminRoutes({ db }) {
         LIMIT 200
       `,
       args: [site, from, to, ...guardArgs],
-    });
+    };
 
     // Why an update could not be downloaded, newest first. Before these
     // existed the only symptom was an install that silently never moved.
-    const failures = await db.execute({
+    const failuresStmt = {
       sql: `
         SELECT ts,
                json_extract(props_json, '$.reason')          AS reason,
@@ -1050,17 +1083,198 @@ export function createAnalyticsAdminRoutes({ db }) {
         LIMIT ?
       `,
       args: [site, from, to, ...guardArgs, limitArg(c, 50)],
-    });
+    };
+
+    // One round trip, not four. Every statement is an independent chance to
+    // roll one of this DB's multi-second spikes (see scripts/lib/db.mjs).
+    const [daily, adoption, releases, failures] = await db.batch(
+      [dailyStmt, adoptionStmt, releasesStmt, failuresStmt], 'read');
 
     return c.json({
       site_id: site,
       range: { from, to },
       bucket_ms: bucketMs,
       daily: daily.rows,
+      adoption: adoption.rows,
       releases: releases.rows,
       failures: failures.rows,
     });
   });
+
+  // Donation clicks. Every link to the donation host is an auto-tracked
+  // `click_ext` carrying props.url, so the whole thing is one event name
+  // filtered by host. A click is NOT a donation: Buy Me a Coffee is the only
+  // place the actual payment is visible, and it reports nothing back here.
+  // What this answers is which pages send people there and how often, which
+  // is the half that is ours to change.
+  app.get('/monetization', async c => {
+    const site = siteId(c);
+    if (!site) return c.json({ error: 'site_id required' }, 400);
+    const { from, to } = parseRange(c);
+    const inc = includeAdmin(c);
+    const incBots = includeBots(c);
+    const osF = osFilter(c);
+    const bucketMs = c.req.query('bucket') === 'hour' ? 3600000 : 86400000;
+
+    const guard = `AND (? = 1 OR COALESCE(role, '') != 'admin') AND (? = 1 OR bot IS NULL)`;
+    const guardArgs = [inc, incBots];
+
+    // Host match rather than an exact URL: the links carry no path today but
+    // a campaign suffix or a /timing/e/... deep link would silently drop out
+    // of the chart if this were an equality test.
+    const donateFilter = `
+      AND event_name = 'click_ext'
+      AND json_extract(props_json, '$.url') LIKE 'https://${DONATE_HOST}%'
+    `;
+
+    const dailyStmt = {
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               COUNT(*) AS clicks,
+               COUNT(DISTINCT session_id) AS sessions
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          ${donateFilter}
+          ${guard}${osF.sql}
+        GROUP BY bucket_ts
+        ORDER BY bucket_ts ASC
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args],
+    };
+
+    // The denominator, per bucket. Without it a quiet week and a week where
+    // nobody visited look identical.
+    const visitorsStmt = {
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               COUNT(DISTINCT visitor_hash) AS visitors
+        FROM events
+        WHERE site_id = ? AND event_name = 'pageview'
+          AND ts >= ? AND ts < ?
+          ${guard}${osF.sql}
+        GROUP BY bucket_ts
+        ORDER BY bucket_ts ASC
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args],
+    };
+
+    // Which page the click came from. This is as fine-grained as the data
+    // gets: several links can sit on one page (header CTA, footer, export
+    // modal) and they all record the same URL, so a page is a placement only
+    // where it has one link.
+    const byPathStmt = {
+      sql: `
+        SELECT COALESCE(path, '') AS path,
+               COUNT(*) AS clicks,
+               COUNT(DISTINCT session_id) AS sessions
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          ${donateFilter}
+          ${guard}${osF.sql}
+        GROUP BY path
+        ORDER BY clicks DESC
+        LIMIT 100
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args],
+    };
+
+    // Range totals, separate from the daily rows because distinct visitors
+    // across a range is not the sum of its days.
+    const totalsStmt = {
+      sql: `
+        SELECT COUNT(DISTINCT visitor_hash) AS visitors,
+               COUNT(DISTINCT session_id) AS sessions
+        FROM events
+        WHERE site_id = ? AND event_name = 'pageview'
+          AND ts >= ? AND ts < ?
+          ${guard}${osF.sql}
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args],
+    };
+
+    const donorsStmt = {
+      sql: `
+        SELECT COUNT(*) AS clicks,
+               COUNT(DISTINCT session_id) AS sessions,
+               COUNT(DISTINCT visitor_hash) AS visitors
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          ${donateFilter}
+          ${guard}${osF.sql}
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args],
+    };
+
+    // Did the clicker get anything out of the app first? A donation click
+    // from someone who never stacked is a different signal from one that
+    // follows a finished stack, and the export modal carries the ask that is
+    // meant to produce the second kind. Both are counted per session, so the
+    // same person clicking twice is one.
+    const afterStackStmt = {
+      sql: `
+        SELECT COUNT(DISTINCT CASE WHEN stacked THEN session_id END) AS after_stack,
+               COUNT(DISTINCT CASE WHEN exported THEN session_id END) AS after_export
+        FROM (
+          SELECT e.session_id,
+                 EXISTS (SELECT 1 FROM events x
+                         WHERE x.session_id = e.session_id
+                           AND x.event_name = 'stack_finished' AND x.ts <= e.ts) AS stacked,
+                 EXISTS (SELECT 1 FROM events x
+                         WHERE x.session_id = e.session_id
+                           AND x.event_name = 'export' AND x.ts <= e.ts) AS exported
+          FROM events e
+          WHERE e.site_id = ? AND e.ts >= ? AND e.ts < ?
+            AND e.event_name = 'click_ext'
+            AND json_extract(e.props_json, '$.url') LIKE 'https://${DONATE_HOST}%'
+            AND (? = 1 OR COALESCE(e.role, '') != 'admin')
+            AND (? = 1 OR e.bot IS NULL)
+        )
+      `,
+      args: [site, from, to, ...guardArgs],
+    };
+
+    const recentStmt = {
+      sql: `
+        SELECT ts, path, referrer_host,
+               json_extract(props_json, '$.url') AS url
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          ${donateFilter}
+          ${guard}${osF.sql}
+        ORDER BY ts DESC
+        LIMIT ?
+      `,
+      args: [site, from, to, ...guardArgs, ...osF.args, limitArg(c, 50)],
+    };
+
+    // One round trip. Each extra statement is another chance to roll one of
+    // this DB's multi-second spikes (see scripts/lib/db.mjs).
+    const [daily, visitors, byPath, totals, donors, afterStack, recent] = await db.batch(
+      [dailyStmt, visitorsStmt, byPathStmt, totalsStmt, donorsStmt, afterStackStmt, recentStmt],
+      'read',
+    );
+
+    return c.json({
+      site_id: site,
+      range: { from, to },
+      bucket_ms: bucketMs,
+      donate_host: DONATE_HOST,
+      daily: daily.rows,
+      visitors: visitors.rows,
+      by_path: byPath.rows,
+      recent: recent.rows,
+      totals: {
+        visitors: Number(totals.rows[0]?.visitors) || 0,
+        sessions: Number(totals.rows[0]?.sessions) || 0,
+        clicks: Number(donors.rows[0]?.clicks) || 0,
+        click_sessions: Number(donors.rows[0]?.sessions) || 0,
+        click_visitors: Number(donors.rows[0]?.visitors) || 0,
+        after_stack_sessions: Number(afterStack.rows[0]?.after_stack) || 0,
+        after_export_sessions: Number(afterStack.rows[0]?.after_export) || 0,
+      },
+    });
+  });
+
 
   return app;
 }

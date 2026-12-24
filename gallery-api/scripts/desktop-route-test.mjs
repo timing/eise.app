@@ -27,11 +27,18 @@ sqlite.exec(`
   CREATE TABLE sessions (id TEXT PRIMARY KEY, site_id TEXT, first_ts INTEGER, ua_os TEXT);
 `);
 
-// Minimal libSQL-shaped adapter: the routes only ever call db.execute({sql,args}).
+// Minimal libSQL-shaped adapter. The routes call db.execute({sql,args}) and
+// db.batch([...], 'read'); the batch is sequential here, which is all the
+// route's semantics need since every statement in it reads.
 const db = {
   async execute({ sql, args = [] }) {
     const stmt = sqlite.prepare(sql);
     return { rows: stmt.all(...args.map(a => (typeof a === 'boolean' ? (a ? 1 : 0) : a))) };
+  },
+  async batch(stmts) {
+    const out = [];
+    for (const st of stmts) out.push(await db.execute(st));
+    return out;
   },
 };
 
@@ -97,6 +104,20 @@ check('first launches counted', totals.electron_first_launch === 1, JSON.stringi
 check('applied counted', totals.electron_update_applied === 1, JSON.stringify(totals));
 check('failures counted', totals.electron_update_failed === 1, JSON.stringify(totals));
 check('distinct installs per bucket present', body.daily.some(r => r.installs >= 1), JSON.stringify(body.daily));
+
+// Adoption: launches split by the DATE of the release they ran, which is what
+// the stacked wave on the page is drawn from.
+const opensOn = (d) => body.adoption.filter(r => r.release_date === d)
+  .reduce((sum, r) => sum + r.opens, 0);
+check('adoption rounds the release to a date',
+  body.adoption.every(r => r.release_date === null || /^\d{4}-\d{2}-\d{2}$/.test(r.release_date)),
+  JSON.stringify(body.adoption));
+check('adoption splits opens by release',
+  opensOn('2026-12-18') === 2 && opensOn('2026-09-19') === 6,
+  JSON.stringify(body.adoption));
+check('adoption opens match total launches',
+  body.adoption.reduce((sum, r) => sum + r.opens, 0) === 8,
+  JSON.stringify(body.adoption));
 
 check('failure reason surfaced',
   body.failures[0]?.reason === 'hash mismatch for index.html', JSON.stringify(body.failures));

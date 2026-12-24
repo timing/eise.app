@@ -39,6 +39,28 @@ const fixture = {
 		{ bucket_ts: day(0), event_name: 'electron_launch', count: 7, installs: 6 },
 		{ bucket_ts: day(0), event_name: 'electron_first_launch', count: 2, installs: 2 },
 	],
+	// A wave: 12-09 drains while 12-18 then 12-21 then 12-23 take over, with a
+	// tail of stragglers that has to fold into one band. Per-day totals match
+	// the launch counts above on purpose - the same opens, split two ways.
+	adoption: [
+		{ bucket_ts: day(4), release_date: '2026-12-09', opens: 9, installs: 7 },
+		{ bucket_ts: day(4), release_date: '2026-10-26', opens: 2, installs: 1 },
+		{ bucket_ts: day(4), release_date: '2026-09-26', opens: 1, installs: 1 },
+		{ bucket_ts: day(3), release_date: '2026-12-18', opens: 6, installs: 5 },
+		{ bucket_ts: day(3), release_date: '2026-12-09', opens: 6, installs: 4 },
+		{ bucket_ts: day(3), release_date: '2026-10-26', opens: 2, installs: 1 },
+		{ bucket_ts: day(3), release_date: null, opens: 1, installs: 1 },
+		{ bucket_ts: day(2), release_date: '2026-12-18', opens: 5, installs: 5 },
+		{ bucket_ts: day(2), release_date: '2026-12-09', opens: 3, installs: 2 },
+		{ bucket_ts: day(2), release_date: '2026-09-26', opens: 1, installs: 1 },
+		{ bucket_ts: day(1), release_date: '2026-12-21', opens: 10, installs: 8 },
+		{ bucket_ts: day(1), release_date: '2026-12-18', opens: 5, installs: 3 },
+		{ bucket_ts: day(1), release_date: '2026-12-09', opens: 2, installs: 1 },
+		{ bucket_ts: day(1), release_date: '2026-10-26', opens: 1, installs: 1 },
+		{ bucket_ts: day(0), release_date: '2026-12-23', opens: 4, installs: 4 },
+		{ bucket_ts: day(0), release_date: '2026-12-21', opens: 2, installs: 1 },
+		{ bucket_ts: day(0), release_date: '2026-12-09', opens: 1, installs: 1 },
+	],
 	releases: [
 		{ content_version: STUCK, app_version: '2026.12.09', platform: 'linux', arch: 'x64', installs: 6 },
 		{ content_version: STUCK, app_version: '2026.09.26', platform: 'darwin', arch: 'arm64', installs: 3 },
@@ -100,6 +122,37 @@ check('failures and stuck installs are visually alarmed',
 
 check('chart drew a line per active series',
 	await page.evaluate(() => document.querySelectorAll('.chart-line').length) === 5);
+const bands = await page.evaluate(() => ({
+	count: document.querySelectorAll('.chart-band').length,
+	legend: [...document.querySelectorAll('.legend-item.static')].map(e => e.textContent.trim()),
+}));
+check('one band per named release plus a folded tail', bands.count === 6, JSON.stringify(bands));
+check('newest release is named, stragglers are folded',
+	bands.legend[0] === '2026.12.23' && bands.legend.at(-1) === 'Older (2)', JSON.stringify(bands.legend));
+
+// Hover the last bucket: 4 + 2 + 1 opens across three releases.
+const tooltip = await page.evaluate(async () => {
+	const svg = document.querySelector('.chart-wrap .chart-svg');
+	const r = svg.getBoundingClientRect();
+	svg.dispatchEvent(new MouseEvent('mousemove', {
+		bubbles: true, clientX: r.right - 2, clientY: r.top + r.height / 2,
+	}));
+	await new Promise(res => setTimeout(res, 50));
+	const tt = document.querySelector('.chart-tooltip');
+	if (!tt) return null;
+	return {
+		head: tt.querySelector('.tt-head').textContent.trim(),
+		total: tt.querySelector('.tt-total .tt-value').textContent.trim(),
+		rows: [...tt.querySelectorAll('.tt-row:not(.tt-total)')]
+			.map(r => `${r.querySelector('.tt-label').textContent.trim()}=${r.querySelector('.tt-value').textContent.trim()}`),
+	};
+});
+// Topmost band first, which is the OLDEST release: the newest sits on the
+// baseline where it can be read off the axis.
+check('hover reads the stack for that day',
+	tooltip?.total === '7' && tooltip.rows.join(',') === '2026.12.09=1,2026.12.21=2,2026.12.23=4',
+	JSON.stringify(tooltip));
+
 check('failure reasons listed',
 	(await page.textContent('body')).includes('14 of 414 files failed to download'));
 

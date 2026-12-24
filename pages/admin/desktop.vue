@@ -108,6 +108,53 @@
 		<div v-else-if="!loading && fetched" class="admin-msg">
 			No desktop events in this range.
 		</div>
+		<section v-if="adoptionBuckets.length" class="chart-section">
+			<h3>Release adoption</h3>
+			<p class="footnote">
+				App opens per day, split by the release each one was running. A release
+				rolls out as a wave: it appears, swells as installs pick it up, and the
+				band under it drains. A band that never drains is installs the updater
+				is not reaching. Releases are cut to their build DATE, since several
+				bundles can go out on one day.
+			</p>
+			<div class="chart-legend">
+				<span v-for="band in adoptionBands" :key="band.key" class="legend-item static">
+					<span class="legend-swatch" :style="{ background: band.color }"></span>
+					{{ band.label }}
+				</span>
+			</div>
+			<div class="chart-wrap" @mouseleave="hoverIdx = null">
+				<svg :width="chartW" :height="adoptionH" class="chart-svg"
+					@mousemove="onAdoptionHover">
+					<line v-for="(t, i) in adoptionYTicks" :key="'ag' + i"
+						:x1="pad.left" :x2="chartW - pad.right" :y1="t.y" :y2="t.y" class="chart-grid" />
+					<text v-for="(t, i) in adoptionYTicks" :key="'ayl' + i"
+						:x="pad.left - 6" :y="t.y + 4" class="chart-axis-label" text-anchor="end">{{ t.label }}</text>
+					<text v-for="(t, i) in adoptionXTicks" :key="'axl' + i"
+						:x="t.x" :y="adoptionH - pad.bottom + 16" class="chart-axis-label" text-anchor="middle">{{ t.label }}</text>
+					<!-- 2px of surface between bands, drawn as a stroke in the surface
+					     colour rather than by insetting every path. -->
+					<path v-for="band in adoptionBands" :key="band.key"
+						:d="band.path" class="chart-band" :style="{ fill: band.color }" />
+					<line v-if="hoverIdx !== null"
+						:x1="adoptionX(hoverIdx)" :x2="adoptionX(hoverIdx)"
+						:y1="pad.top" :y2="adoptionH - pad.bottom" class="chart-crosshair" />
+				</svg>
+				<div v-if="hoverIdx !== null && hoverRows.length" class="chart-tooltip" :style="tooltipStyle">
+					<div class="tt-head">{{ hoverLabel }}</div>
+					<div v-for="row in hoverRows" :key="row.key" class="tt-row">
+						<span class="legend-swatch" :style="{ background: row.color }"></span>
+						<span class="tt-label">{{ row.label }}</span>
+						<span class="tt-value">{{ row.opens.toLocaleString() }}</span>
+					</div>
+					<div class="tt-row tt-total">
+						<span class="tt-label">Total opens</span>
+						<span class="tt-value">{{ hoverTotal.toLocaleString() }}</span>
+					</div>
+				</div>
+			</div>
+		</section>
+
 
 		<section v-if="releases.length">
 			<h3>What installs are running</h3>
@@ -212,6 +259,7 @@ const fetched = ref(false);
 const error = ref('');
 
 const daily = ref([]);      // [{ bucket_ts, event_name, count, installs }]
+const adoption = ref([]);   // [{ bucket_ts, release_date, opens, installs }]
 const releases = ref([]);
 const failures = ref([]);
 
@@ -340,6 +388,166 @@ const xTicks = computed(() => {
 	return ticks;
 });
 
+/* ---- release adoption (stacked wave) ---- */
+
+// An ordinal ramp, not categorical hues: releases have an order, so the colour
+// carries it. One hue, even OKLCH lightness steps, newest = darkest, which is
+// also the most prominent band on this white page. Validated with the dataviz
+// skill's checker (monotone L, adjacent dL >= 0.06, light end 2.20:1 on white).
+const ADOPTION_RAMP = ['#004602', '#135d1d', '#2f7434', '#478d4b', '#60a563'];
+const OLDER_COLOR = '#78bf7b';
+const adoptionH = 300;
+
+// Every bucket present, so a day where only one release launched still gets a
+// slot and the wave keeps a true time axis.
+const adoptionBuckets = computed(() =>
+	[...new Set(adoption.value.map(r => Number(r.bucket_ts)))].sort((a, b) => a - b));
+
+// opens[bucket][release] -> number
+const adoptionGrid = computed(() => {
+	const grid = new Map();
+	for (const row of adoption.value) {
+		const ts = Number(row.bucket_ts);
+		if (!grid.has(ts)) grid.set(ts, new Map());
+		const key = row.release_date || 'bundled';
+		grid.get(ts).set(key, (grid.get(ts).get(key) || 0) + (Number(row.opens) || 0));
+	}
+	return grid;
+});
+
+// Newest releases get their own band; everything older folds into one. Folding
+// by recency rather than by size on purpose: the tail here is old installs,
+// and a straggler release does not deserve a hue of its own.
+const adoptionKeys = computed(() => {
+	const totals = new Map();
+	for (const row of adoption.value) {
+		const key = row.release_date || 'bundled';
+		totals.set(key, (totals.get(key) || 0) + (Number(row.opens) || 0));
+	}
+	// 'bundled' (no manifest) is the oldest thing there is: it predates the
+	// updater writing one at all.
+	const sorted = [...totals.keys()].sort((a, b) => {
+		if (a === 'bundled') return 1;
+		if (b === 'bundled') return -1;
+		return b.localeCompare(a);
+	});
+	return { named: sorted.slice(0, ADOPTION_RAMP.length), older: sorted.slice(ADOPTION_RAMP.length) };
+});
+
+const adoptionTotals = computed(() =>
+	adoptionBuckets.value.map((ts) => {
+		const cell = adoptionGrid.value.get(ts);
+		let total = 0;
+		if (cell) for (const v of cell.values()) total += v;
+		return total;
+	}));
+const adoptionMax = computed(() => Math.max(1, ...adoptionTotals.value));
+
+function adoptionX(i) {
+	const n = adoptionBuckets.value.length;
+	const span = chartW - pad.left - pad.right;
+	return n <= 1 ? pad.left + span / 2 : pad.left + (i / (n - 1)) * span;
+}
+function adoptionY(v) {
+	const span = adoptionH - pad.top - pad.bottom;
+	return pad.top + span - (v / adoptionMax.value) * span;
+}
+
+/** Opens for one band in one bucket. The 'older' band sums its whole tail. */
+function bandOpens(key, ts) {
+	const cell = adoptionGrid.value.get(ts);
+	if (!cell) return 0;
+	if (key !== '__older__') return cell.get(key) || 0;
+	let sum = 0;
+	for (const k of adoptionKeys.value.older) sum += cell.get(k) || 0;
+	return sum;
+}
+
+function releaseLabel(key) {
+	return key === 'bundled' ? 'bundled' : calVer(key);
+}
+
+// Bottom band is the newest release: it is the one being read, and the bottom
+// of a stack is the only place a value can be read off the axis directly.
+const adoptionBands = computed(() => {
+	const buckets = adoptionBuckets.value;
+	if (!buckets.length) return [];
+	const bands = adoptionKeys.value.named.map((key, i) => ({
+		key, label: releaseLabel(key), color: ADOPTION_RAMP[i],
+	}));
+	if (adoptionKeys.value.older.length) {
+		bands.push({ key: '__older__', label: `Older (${adoptionKeys.value.older.length})`, color: OLDER_COLOR });
+	}
+	const floors = buckets.map(() => 0);
+	return bands.map((band) => {
+		const tops = buckets.map((ts, i) => floors[i] + bandOpens(band.key, ts));
+		const upper = tops.map((v, i) => `${adoptionX(i).toFixed(1)},${adoptionY(v).toFixed(1)}`);
+		const lower = floors.map((v, i) => `${adoptionX(i).toFixed(1)},${adoptionY(v).toFixed(1)}`).reverse();
+		const path = `M${upper.join(' L')} L${lower.join(' L')} Z`;
+		for (let i = 0; i < floors.length; i++) floors[i] = tops[i];
+		return { ...band, path };
+	});
+});
+
+const adoptionYTicks = computed(() => {
+	const steps = 4;
+	return Array.from({ length: steps + 1 }, (_, i) => {
+		const v = Math.round((adoptionMax.value / steps) * i);
+		return { y: adoptionY(v), label: String(v) };
+	});
+});
+const adoptionXTicks = computed(() => {
+	const n = adoptionBuckets.value.length;
+	if (!n) return [];
+	const step = Math.max(1, Math.floor(n / Math.min(6, n)));
+	const ticks = [];
+	for (let i = 0; i < n; i += step) {
+		ticks.push({
+			x: adoptionX(i),
+			label: new Date(adoptionBuckets.value[i]).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+		});
+	}
+	return ticks;
+});
+
+/* hover */
+const hoverIdx = ref(null);
+function onAdoptionHover(e) {
+	const n = adoptionBuckets.value.length;
+	if (!n) return;
+	const rect = e.currentTarget.getBoundingClientRect();
+	// The svg is width-capped by CSS, so map through its rendered width rather
+	// than assuming screen pixels equal viewBox units.
+	const x = ((e.clientX - rect.left) / rect.width) * chartW;
+	const span = chartW - pad.left - pad.right;
+	const t = n <= 1 ? 0 : (x - pad.left) / span;
+	hoverIdx.value = Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))));
+}
+const hoverLabel = computed(() => {
+	if (hoverIdx.value === null) return '';
+	return new Date(adoptionBuckets.value[hoverIdx.value])
+		.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+});
+// Topmost band first, so the tooltip reads in the same order the stack does.
+const hoverRows = computed(() => {
+	if (hoverIdx.value === null) return [];
+	const ts = adoptionBuckets.value[hoverIdx.value];
+	return adoptionBands.value
+		.map(b => ({ key: b.key, label: b.label, color: b.color, opens: bandOpens(b.key, ts) }))
+		.filter(r => r.opens > 0)
+		.reverse();
+});
+const hoverTotal = computed(() => hoverRows.value.reduce((sum, r) => sum + r.opens, 0));
+const tooltipStyle = computed(() => {
+	if (hoverIdx.value === null) return {};
+	const x = adoptionX(hoverIdx.value);
+	const pastMiddle = x > chartW / 2;
+	return {
+		left: `${(x / chartW) * 100}%`,
+		transform: pastMiddle ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+	};
+});
+
 /* ---- data ---- */
 function currentRangeMs() {
 	const now = Date.now();
@@ -402,6 +610,7 @@ async function fetchAll() {
 		if (!res.ok) throw new Error(`desktop failed (${res.status})`);
 		const body = await res.json();
 		daily.value = body.daily || [];
+		adoption.value = body.adoption || [];
 		releases.value = body.releases || [];
 		failures.value = body.failures || [];
 		fetched.value = true;
@@ -481,6 +690,21 @@ onMounted(async () => {
 .chart-grid { stroke: #eee; stroke-width: 1; }
 .chart-axis-label { font-size: 10px; fill: #888; }
 .chart-line { fill: none; stroke-width: 2; }
+.chart-band { stroke: #fff; stroke-width: 2; stroke-linejoin: round; }
+.chart-crosshair { stroke: #888; stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.chart-wrap { position: relative; }
+.chart-tooltip {
+	position: absolute; top: 12px; pointer-events: none;
+	background: #fff; border: 1px solid #ddd; border-radius: 6px;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+	padding: 8px 10px; font-size: 12px; min-width: 150px; z-index: 2;
+}
+.tt-head { font-weight: bold; margin-bottom: 6px; color: #333; }
+.tt-row { display: flex; align-items: center; gap: 6px; line-height: 1.7; color: #555; }
+.tt-label { flex: 1 1 auto; }
+.tt-value { font-variant-numeric: tabular-nums; color: #111; }
+.tt-total { border-top: 1px solid #eee; margin-top: 4px; padding-top: 4px; font-weight: bold; }
+.legend-item.static { cursor: default; }
 
 .stats-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .stats-table th, .stats-table td {
