@@ -348,6 +348,17 @@ self.addEventListener('message', async (e) => {
             const preparedFrames = frames.map((frame, i) => {
                 const frameBrightness = calcMeanBrightness(frame.rgbaBuffer, ctx.width, ctx.height);
                 const brightnessScale = ctx.refBrightness / frameBrightness;
+                // Both brightnesses are meant to be on the same 0-255 scale, so
+                // this ratio belongs near 1. It multiplies straight into the
+                // accumulator, so a scale of 255 is a white image and a scale
+                // of 1/255 is a black one, with no other symptom to go on.
+                // Print it once per run, next to the Finalize stats that are
+                // the other half of this triage.
+                if (i === 0 && !ctx.loggedBrightnessScale) {
+                    ctx.loggedBrightnessScale = true;
+                    console.log(`[Stacking] brightnessScale=${brightnessScale.toFixed(3)} ` +
+                        `(refBrightness=${ctx.refBrightness.toFixed(2)}, frameBrightness=${frameBrightness.toFixed(2)}, both 0-255)`);
+                }
                 return {
                     rgbaBuffer: frame.rgbaBuffer,
                     brightnessScale,

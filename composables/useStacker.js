@@ -2595,15 +2595,19 @@ export function useStacker() {
             }
 
             // Calculate reference brightness (refFrame already defined above)
-            // calcMeanBrightness returns 0-255 for Uint8, 0-1 for Float32
+            // calcMeanBrightness ALWAYS returns 0-255, Float32 input included:
+            // it scales by 255 on the way out, as the stacking worker's copy
+            // does. Do NOT convert again here. A second multiply used to sit
+            // below and made every float32-fed stack 255x too bright, because
+            // the worker divides this by a frame mean it computed on the right
+            // scale. Only uncompressed BGR/DIB AVI showed it, since that is
+            // the one reader that hands over float32 frames (OpenCV analyze);
+            // a uint8 frame never entered the branch.
             const refFrameForBrightness = frameData[refIndex];
             const refBrightnessBuffer = refFrameForBrightness.uint8Buffer || refFrameForBrightness.float32Buffer || refFrameForBrightness.rgbaBuffer;
             const isFloat32Ref = !refFrameForBrightness.isUint8 && !!refFrameForBrightness.float32Buffer;
-            let refBrightness = calcMeanBrightness(refBrightnessBuffer, width, height, isFloat32Ref);
-            // Convert to 0-255 range if calculated from Float32 data (0-1 range)
-            if (isFloat32Ref) {
-                refBrightness *= 255;
-            }
+            const refBrightness = calcMeanBrightness(refBrightnessBuffer, width, height, isFloat32Ref);
+            addLog(`Reference brightness ${refBrightness.toFixed(1)}/255 (frame ${refIndex}, ${isFloat32Ref ? 'float32' : 'uint8'})`);
 
             // Initialize stacking
             await new Promise((resolve, reject) => {

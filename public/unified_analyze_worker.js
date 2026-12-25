@@ -594,10 +594,15 @@ async function handleMessage(e) {
             }
 
             let actualCropRegion = null;
+            // Hoisted out of the block below so the detected centre can travel
+            // back in the response. Continuous stacking re-reads frames from
+            // disk and has to crop them itself, so without these it has no way
+            // to know where the planet was and falls back to the frame centre,
+            // which on a wide frame is empty sky.
+            let centerX, centerY;
             if (cropRegion && cropRegion.size) {
                 // Use per-frame detection for centering - keeps planet centered in every frame
                 // The cropRegion.size is pre-calculated to be large enough for planet movement
-                let centerX, centerY;
                 if (bounds.canCrop && bounds.centerX !== undefined) {
                     // Use actual detected center for this frame
                     centerX = bounds.centerX;
@@ -673,7 +678,11 @@ async function handleMessage(e) {
                 croppedBuffer: result.croppedBuffer,
                 subPixelOffset: result.subPixelOffset || { x: 0, y: 0 },
                 index,
-                circularity: bounds.circularity || 0
+                circularity: bounds.circularity || 0,
+                // Where this frame's planet actually was, in source coordinates.
+                // Undefined when nothing was cropped.
+                centerX,
+                centerY
             };
 
             // Only include float32 data when client-side stacking is enabled

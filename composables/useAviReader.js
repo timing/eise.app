@@ -261,6 +261,16 @@ export function useAviReader() {
             }, 30000); // 30 second timeout per frame
 
             const messageHandler = (e) => {
+                // Not every message on this worker answers this request. A
+                // worker recycled after an OpenCV crash posts {type:'ready'}
+                // when it comes back, and frames dispatched during the recycle
+                // were resolving on it: an object whose every field, index and
+                // sharpness included, was undefined. Those phantom frames went
+                // straight into the frame list, where an undefined sharpness
+                // becomes a NaN stacking weight and an undefined index crashes
+                // any re-read. Every genuine frame response carries an index,
+                // so that is the test. Keep waiting, do not clear the timeout.
+                if (e.data && e.data.index === undefined && !e.data.error) return;
                 clearTimeout(timeout);
                 worker.removeEventListener('message', messageHandler);
                 worker.removeEventListener('error', errorHandler);
@@ -285,7 +295,9 @@ export function useAviReader() {
                         width: e.data.width,
                         height: e.data.height,
                         index: e.data.index,
-                        circularity: e.data.circularity || 0
+                        circularity: e.data.circularity || 0,
+                        centerX: e.data.centerX,
+                        centerY: e.data.centerY
                     });
                 }
             };
@@ -857,7 +869,11 @@ export function useAviReader() {
 
         if (aviHeader.width >= MIN_SIZE_FOR_CROP && aviHeader.height >= MIN_SIZE_FOR_CROP) {
             addLog(`Frame size ${aviHeader.width}x${aviHeader.height} qualifies for auto-crop`);
-            cropRegion = await detectCropRegion(file, aviHeader, frameCount, 10, frameIndex, surfaceMode);
+            // The slider value, not a literal 10. This path ignored the Crop
+            // margin setting entirely, so an uncompressed AVI of Saturn got the
+            // same tight crop at 200% as at 5% and the rings fell outside it.
+            // The MJPEG branch below always passed it through.
+            cropRegion = await detectCropRegion(file, aviHeader, frameCount, cropMarginPercent, frameIndex, surfaceMode);
 
             if (cropRegion) {
                 addLog(`Will crop frames to ${cropRegion.size}x${cropRegion.size}`);
@@ -872,6 +888,12 @@ export function useAviReader() {
         const bestFramesForStacking = []; // These will store {sharpness, blob} (8-bit PNG)
         let bestFrameSoFar = null; // Best frame found so far (for preview)
         const allAnalyzedFrames = []; // For manual threshold selection
+        // Per-frame planet centre in source coordinates, keyed by frame index.
+        // Two-pass stacking never needs this because it keeps the already-cropped
+        // buffers, but continuous stacking re-reads from disk and must redo the
+        // crop, so it needs to know where the planet was in each frame. The
+        // MJPEG branch keeps the same map for the same reason.
+        const frameCenters = new Map();
 
         function rankFrame(frame) { // frame is {sharpness, blob}
             // Capture post-crop frames for comparison export (sample evenly)
@@ -1023,8 +1045,13 @@ export function useAviReader() {
                         height: result.height,
                         index: result.index,
                         subPixelOffset: result.subPixelOffset || { x: 0, y: 0 },
-                        circularity: result.circularity || 0
+                        circularity: result.circularity || 0,
+                        centerX: result.centerX,
+                        centerY: result.centerY
                     };
+                    if (result.centerX !== undefined && result.centerY !== undefined) {
+                        frameCenters.set(result.index, { x: result.centerX, y: result.centerY });
+                    }
                     rankFrame(currentFrame);
 
                     completedFrames++;
@@ -1070,6 +1097,7 @@ export function useAviReader() {
             file,
             frameIndex,
             cropRegion,
+            frameCenters,
             srcWidth: aviHeader.width,
             srcHeight: aviHeader.height,
             needsVerticalFlip: aviHeader.needsVerticalFlip,
@@ -1117,12 +1145,20 @@ export function useAviReader() {
                         }
                     }
 
+                    // Look the centre up by index. Reading it off `frameObj` is
+                    // not enough: the `fileType: 'image'` contract passes a bare
+                    // index (useStacker.js:1756 and :2951), so `frameObj.centerX`
+                    // was always undefined there and every frame fell back to
+                    // the frame centre. On a 1936x1100 capture of a planet that
+                    // is empty sky, which stacked to pure black with no error.
+                    // See the "Per-Frame Planet Centering" note in CLAUDE.md.
+                    const detected = this.frameCenters?.get(frameIdx);
                     return {
                         data: rgba,
                         width: w,
                         height: h,
-                        centerX: frameObj.centerX ?? w / 2,
-                        centerY: frameObj.centerY ?? h / 2
+                        centerX: detected?.x ?? frameObj.centerX ?? w / 2,
+                        centerY: detected?.y ?? frameObj.centerY ?? h / 2
                     };
                 } catch (e) {
                     console.warn(`Failed to re-read AVI frame ${frameIdx}:`, e);

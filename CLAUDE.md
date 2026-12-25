@@ -34,7 +34,7 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
 ├── Frame Readers (processing pipelines):
 │   ├── useDebayerReader.js  - Raw Bayer (SER, raw AVI) → GPU demosaic → analyze → stack
 │   ├── useFFmpegReader.js   - Video (MP4, MOV, etc.) → FFmpeg decode → GPU analyze
-│   ├── useAviReader.js      - AVI MJPEG/BGR (already RGB) → GPU analyze
+│   ├── useAviReader.js      - AVI MJPEG/BGR (already RGB) → GPU analyze (MJPEG) or OpenCV CPU analyze (24-bit BGR)
 │   └── useImageReader.js    - Image sequences → GPU analyze
 │
 ├── GPU Workers (WebGPU compute):
@@ -49,7 +49,8 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
 │   └── useProcessingState.js     - Shared state (AP settings, filenames)
 │
 ├── CPU Fallback:
-│   └── unified_analyze_worker.js - OpenCV-WASM for non-WebGPU browsers
+│   └── unified_analyze_worker.js - OpenCV-WASM for non-WebGPU browsers,
+│                                   AND unconditionally for 24-bit BGR AVI (see useAviReader above)
 │
 └── PostProcessor.vue: Sharpening (wavelets, unsharp mask or deconvolution), RGB alignment
 ```
@@ -87,7 +88,12 @@ Browser (Nuxt.js + Vue.js) - All processing is client-side
   - The shared LibRaw instance recycles on every `open()`, so one worker streams a whole sequence. Its state is global, which is why every open+read pair holds the mutex in `useLibRawParser.js`.
   - CFA phase must be read at the *visible* origin (`top_margin`, `left_margin`), not the raw origin, or odd margins silently swap red and blue. `composables/libRawCfa.js` holds that maths, dependency-free; `scripts/libraw-probe.mjs` tests it and can dump a real file's metadata.
 - **Video (MP4, MOV, etc.)**: `useFFmpegReader` → FFmpeg decode → `useWebGpuAnalyzeWorker` → GPU analyze
-- **AVI MJPEG/BGR**: `useAviReader` → decode → GPU analyze (already RGB, no demosaic)
+- **AVI MJPEG/BGR**: `useAviReader` → decode → analyze (already RGB, no demosaic). The two sub-paths do NOT share an analyzer, and the split is by FourCC at `useAviReader.js:814`, NOT by GPU availability. `useWebGPU` reaches `readAviFile` but is only consulted for stacking (`:1145`, `:1180`); frame analysis never looks at it.
+  - **MJPEG** → `readMjpegAviFile` → `detectCropAnalyzeRgbaGpu` on the GPU, yielding `uint8Buffer` frames.
+  - **24-bit uncompressed BGR** (and YUY2/UYVY) → `unified_analyze_worker.js`, i.e. OpenCV on the CPU, on every machine, yielding `float32Buffer` frames. Despite the file's name this is not the "no WebGPU" fallback; nothing switches it off when an adapter exists.
+  - 8-bit uncompressed BGR and Y800 never arrive here at all: `is8bitRawFormat` (`useAviParser.js:81`) routes them to `useDebayerReader` from FileUploader first.
+
+  Consequence worth remembering: the 24-bit BGR branch is the only producer of float32 frames for `stackWithWebGPU`, so it alone exercises the `isFloat32` branches of the brightness normalization. A unit mistake in those is invisible on every other file in `Eise-test-files/`.
 - **Images**: `useImageReader` → GPU analyze
 
 **Client-Side Stacking** has two paths:
