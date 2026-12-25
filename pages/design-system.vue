@@ -443,6 +443,7 @@
 				<FileMetaCard :file="demoFile" profile="RGGB" />
 				<FileMetaCard :file="demoFile" />
 				<FileMetaCard :file="demoFile" profile="RGB" flat />
+				<FileMetaCard :file="demoFile" profile="RGB" flat inline />
 			</div>
 			<div class="ds-variants">
 				<strong>Props:</strong> file ({ name, size, lastModified }), profile (string or null), flat (drop the inset surface)<br>

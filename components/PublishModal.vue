@@ -10,9 +10,7 @@
 						Submissions are reviewed before appearing publicly.
 					</p>
 				</div>
-				<button class="popup-close-x" aria-label="Close" :disabled="submitting" @click="close">
-					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
-				</button>
+				<PopupCloseButton :disabled="submitting" @click="close" />
 			</div>
 
 			<div v-if="submitted" class="publish-success">
@@ -81,6 +79,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import PopupCloseButton from '@/components/PopupCloseButton.vue';
 import { writePngMetadataToBlob } from '@/utils/pngMetadata.js';
 import { PIPELINE, KEYS, parseEiseMetadata } from '@/utils/eiseMetadata.js';
 
@@ -374,24 +373,6 @@ function goBack() {
 	border-bottom: 1px solid rgba(143, 207, 224, 0.35);
 }
 .publish-intro a:hover { color: #b7e4f2; }
-.popup-close-x {
-	flex: 0 0 auto;
-	width: 32px;
-	height: 32px;
-	display: grid;
-	place-items: center;
-	padding: 0;
-	border-radius: 7px;
-	background: transparent;
-	border: 1px solid var(--eise-panel-border);
-	color: var(--eise-on-dark);
-	cursor: pointer;
-}
-.popup-close-x:hover:not(:disabled) {
-	background: rgba(255, 255, 255, 0.07);
-	color: var(--eise-bright);
-}
-.popup-close-x:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* Preview left, form right, same shell as the export modal. */
 .modal-grid {

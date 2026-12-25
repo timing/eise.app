@@ -1,14 +1,28 @@
 <template>
 	<div class="zoomable-canvas-outer">
+		<!-- One bar, two rows. The split is real - what the image IS above,
+		     what you can DO to it below - because one row carrying the filename,
+		     the set navigation, Align Stacks and five buttons wrapped to two
+		     lines anyway, without ever deciding where the break went, and
+		     feedback had nowhere to sit in it that did not read as a fourth
+		     export button. But it is one surface, divided by a rule, rather than
+		     two floating strips. The second row is absent entirely when nothing
+		     fills it, and then this reads exactly as the single bar it was. -->
 		<div class="canvas-topbar">
-			<!-- What is on screen: filename + metadata. -->
-			<div class="canvas-topbar-info">
-				<slot name="info"></slot>
+			<div class="canvas-topbar-row">
+				<!-- What is on screen: filename + metadata. -->
+				<div class="canvas-topbar-info">
+					<slot name="info"></slot>
+				</div>
+				<!-- Moving through a set of related images (the continuous
+				     stacks, a batch), and Align Stacks, which acts on the set
+				     those arrows step through. Both belong above the rule. -->
+				<slot name="nav"></slot>
+				<slot name="toolbar"></slot>
 			</div>
-			<!-- Moving through a set of related images (the continuous stacks,
-			     a batch). -->
-			<slot name="nav"></slot>
-			<slot name="toolbar"></slot>
+			<div v-if="$slots.actions" class="canvas-topbar-row canvas-topbar-actions">
+				<slot name="actions"></slot>
+			</div>
 		</div>
 		<div class="zoomable-canvas-wrapper">
 			<!-- Outside the pill on purpose: its backdrop-filter would make it the
@@ -236,24 +250,36 @@ defineExpose({ centerCanvas, adjustPositionForCrop });
 </script>
 
 <style scoped>
-.zoomable-canvas-outer {
-	width: calc(100% - 40px);
-}
 /* A row of its own, not a bare strip of controls: the inset surface groups the
    filename, the navigator and the actions into one bar above the canvas. */
 .canvas-topbar {
 	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	gap: 12px 20px;
-	flex-wrap: wrap;
+	flex-direction: column;
 	margin-bottom: 14px;
-	padding: 7px 8px 7px 14px;
 	border-radius: 10px;
 	background: rgba(0, 0, 0, 0.22);
 	border: 1px solid rgba(255, 255, 255, 0.1);
 	color: var(--eise-on-dark);
 	box-sizing: border-box;
+}
+/* Each row keeps what the bar used to be: ends pushed apart, wrapping when it
+   has to. The padding lives here rather than on the bar so the rule between
+   them runs edge to edge. */
+.canvas-topbar-row {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 12px 20px;
+	flex-wrap: wrap;
+	padding: 7px 8px 7px 14px;
+	box-sizing: border-box;
+}
+/* The separator. `.separator` in the design system is the light-card variant
+   (#ddd); this is its dark-surface counterpart, the same 1px rule the settings
+   panel uses between its sections (see .panel-section + .panel-section). */
+.canvas-topbar-actions {
+	border-top: 1px solid var(--eise-panel-line);
+	padding-left: 8px;
 }
 /* Takes the slack so the zoom control and the actions stay right-aligned.
    Empty when nothing fills the slot, and then contributes no width. */

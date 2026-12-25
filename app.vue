@@ -1089,7 +1089,11 @@ button:hover, a.button:hover {
 	display: grid;
 	grid-template-columns: minmax(340px, 400px) minmax(0, 1fr);
 	align-items: start;
-	gap: 40px;
+	/* The column gap only has to read as a separation, not as a margin: both
+	   columns are already bounded surfaces. 40 pushed the work area needlessly
+	   far right on the post processor. Keep this and the 1120 step in step -
+	   the gap must never GROW as the window narrows. */
+	gap: 20px;
 	width: 100%;
 	max-width: 1560px;
 	margin: 0 auto;
@@ -1121,7 +1125,7 @@ button:hover, a.button:hover {
 	.page-layout.stack-layout,
 	.page-layout.pp-layout {
 		grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
-		gap: 28px;
+		gap: 20px;
 		padding: 28px 20px 80px;
 	}
 }
@@ -1129,6 +1133,9 @@ button:hover, a.button:hover {
 	.page-layout.stack-layout,
 	.page-layout.pp-layout {
 		grid-template-columns: minmax(0, 1fr);
+		/* One column here, so this is VERTICAL space between the panel and the
+		   work area stacked under it. Different axis from the column gap above,
+		   so it does not follow it down. */
 		gap: 28px;
 		padding: 20px 16px 64px;
 	}
@@ -1920,10 +1927,24 @@ canvas {
 	background: rgba(217, 169, 74, 0.08);
 	transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
+/* A lift, not a flood. The solid gilt fill was the loudest thing on the page
+   for a link nobody is obliged to click, and it swapped the text to dark ink
+   mid-hover, which read as the button changing identity. Same delta as every
+   other secondary button here: the surface brightens, the gilt border and
+   lettering stay put. */
 .eise-cta:hover {
-	background: var(--eise-gilt);
-	border-color: var(--eise-gilt);
-	color: var(--eise-ink);
+	/* The surface lifts and nothing else moves, exactly like every other
+	   secondary button here. Taking the border to solid gilt as well made the
+	   outline jump out at you, which is the loudness this was meant to lose. */
+	background: rgba(255, 255, 255, 0.11);
+	/* Both of these repeat the base values, and neither is redundant: the bare
+	   `a:hover` rule above claims every link on hover, setting a colour AND a
+	   border-bottom-color. The old gilt-fill hover only escaped it by setting
+	   both itself. Without these the lettering turns link-blue and the bottom
+	   edge of the border goes blue with it, so the outline looks wrong on one
+	   side only. */
+	border-color: rgba(217, 169, 74, 0.55);
+	color: var(--eise-gilt-lt);
 }
 
 /* Segmented control (sharpening method picker). */

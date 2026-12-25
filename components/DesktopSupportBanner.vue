@@ -103,7 +103,9 @@ function dismiss() {
 	color: var(--eise-muted-2);
 }
 
-/* Matches .modal-head .popup-close-x in PostProcessor.vue. */
+/* Same treatment as PopupCloseButton, duplicated rather than reused: this one
+   dismisses a banner, not a modal, and is not absolutely positioned. If it ever
+   needs to change, change both. */
 .support-banner-close {
 	flex: 0 0 auto;
 	width: 32px;

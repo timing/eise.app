@@ -1,5 +1,5 @@
 <template>
-	<div class="file-meta" :class="{ 'file-meta-flat': flat }">
+	<div class="file-meta" :class="{ 'file-meta-flat': flat, 'file-meta-inline': inline }">
 		<div class="file-meta-name" :title="file.name">{{ file.name }}</div>
 		<div class="file-meta-row">
 			<span>{{ sizeLabel }}</span>
@@ -24,7 +24,11 @@ const props = defineProps({
 	file: { type: Object, required: true },
 	profile: { type: String, default: null },
 	// Drop the inset background/border for places that already have one.
-	flat: { type: Boolean, default: false }
+	flat: { type: Boolean, default: false },
+	// Name and details on ONE line, for a toolbar where a second line would
+	// make the whole row twice as tall for two numbers nobody reads twice.
+	// The name keeps the space and the details truncate first.
+	inline: { type: Boolean, default: false }
 });
 
 const sizeLabel = computed(() => formatFileSize(props.file.size || 0));
@@ -79,6 +83,31 @@ const dateLabel = computed(() => {
 	white-space: nowrap;
 	overflow: hidden;
 	margin-top: 3px;
+}
+/* One line: name, then details. The name is what identifies the image, so it
+   gets the room; the details give theirs up as the window narrows and are gone
+   entirely before the name starts truncating. */
+.file-meta-inline {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	min-width: 0;
+}
+.file-meta-inline .file-meta-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow-wrap: normal;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.file-meta-inline .file-meta-row {
+	flex: 0 1 auto;
+	min-width: 0;
+	margin-top: 0;
+	flex-wrap: nowrap;
+	white-space: nowrap;
+	overflow: hidden;
 }
 .file-meta-sep {
 	color: var(--eise-label);

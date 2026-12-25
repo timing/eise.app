@@ -217,7 +217,7 @@
 		<template v-else>
 			<ZoomableCanvas ref="zoomableCanvasRef" id="postProcessCanvas" @canvasReady="handleCanvasReady" :disableDrag="cropMode || edgeMaskMode" :previewRotation="previewRotationAngle">
 				<template #info v-if="sourceFile">
-					<FileMetaCard :file="sourceFile" :profile="sourceColorProfile" flat />
+					<FileMetaCard :file="sourceFile" :profile="sourceColorProfile" flat inline />
 				</template>
 				<!-- Filled by BatchPostProcessor when there is a set to step through. -->
 				<template #nav>
@@ -232,18 +232,46 @@
 					     time it appears and disappears. -->
 					<slot name="status"></slot>
 				</template>
-				<template #toolbar>
-					<div class="toolbar-actions">
-						<button v-if="canRate" class="btn-primary btn-rate" @click="openRatingPopup" title="Rate this stack">
-							★ Rate
+				<!-- Second row. Feedback claims the left edge, where nothing
+				     competes for the eye; Publish and Export keep the right, where
+				     the hand already goes. The two groups never fight for width
+				     because they sit at opposite ends of their own row. -->
+				<template #actions>
+					<div class="toolbar-feedback">
+						<!-- Shown rated rather than hidden once a rating is in: a
+						     button that vanishes reads as a bug, and the stars are
+						     a receipt that the rating was received. -->
+						<button
+							v-if="canGiveFeedback"
+							class="btn-primary btn-rate"
+							:class="{ 'is-rated': currentJobRating }"
+							:disabled="!!currentJobRating"
+							:title="currentJobRating ? `You rated this stack ${currentJobRating} out of 5` : 'Rate this stack'"
+							@click="openFeedback('rate', 'toolbar')">
+							<span v-if="currentJobRating" class="btn-icon rated-stars">{{ '★'.repeat(currentJobRating) }}</span>
+							<span v-else class="btn-icon">★</span>
+							<span>{{ currentJobRating ? 'Rated' : 'Rate' }}</span>
 						</button>
-						<button class="btn-primary btn-publish" @click="openPublishModal('toolbar')" title="Publish to Eise Gallery">
-							✨ Publish
+						<button
+							v-if="canGiveFeedback"
+							class="btn-primary btn-report"
+							:class="{ 'needs-attention': stackBrightness?.verdict }"
+							title="Something wrong with this stack?"
+							@click="openFeedback('report', 'manual')">
+							<span class="btn-icon">⚑</span>
+							<span>Report bad stack</span>
+						</button>
+					</div>
+					<div class="toolbar-actions">
+						<button class="btn-primary btn-publish" @click="openPublishModal('toolbar')" title="Add this stack to the Eise Gallery">
+							<span class="btn-icon btn-icon-plus">+</span>
+							<span>Add to gallery</span>
 						</button>
 						<!-- One button, one modal. Set-wide exports used to hang off a
 						     chevron here; they are tabs inside the Export popup now. -->
 						<button class="btn-primary btn-export" @click="openExportPopup">
-							⬇ Export
+							<span class="btn-icon">⬇</span>
+							<span>Export</span>
 						</button>
 						<div class="kebab-menu">
 							<button class="kebab-btn" @click="showKebabMenu = !showKebabMenu" title="More options">
@@ -271,9 +299,7 @@
 					<h3>Export</h3>
 					<p class="popup-intro">{{ exportIntro }}</p>
 				</div>
-				<button class="popup-close-x" aria-label="Close" @click="showExportPopup = false">
-					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
-				</button>
+				<PopupCloseButton @click="showExportPopup = false" />
 			</div>
 
 			<!-- Only a set that can actually become a video gets tabs. A single
@@ -409,24 +435,68 @@
 						     stacks at once, and the folder they land in. -->
 						<slot name="export-batch"></slot>
 
-						<div class="publish-section">
-							<span class="publish-section-text">
-								Proud of your result? Publish it to the <strong>Eise Gallery</strong> for others to see.
-							</span>
+											</template>
+
+					<!-- Three asks, one card, ordered by how much they cost the
+					     person reading: a rating is one click, the gallery is a form,
+					     the coffee leaves the site. Outside the branch above because
+					     they belong to every way out of this modal, not just to the
+					     PNG buttons. The surface is the export options' own inset,
+					     not a tinted banner - it belongs to the modal rather than
+					     advertising at the bottom of it - and the only gold in it is
+					     the stars, which is what makes them the thing you notice. -->
+					<div class="after-export">
+						<div v-if="canGiveFeedback" class="after-export-row">
+							<div class="after-export-copy">
+								<strong>How do you like this stack?</strong>
+								<span v-if="currentJobRating">Thanks for rating.</span>
+							</div>
+							<!-- Already rated: the stars become a receipt, not a
+							     control. Nothing to click, nothing to change. -->
+							<div v-if="currentJobRating" class="after-export-stars is-rated" :aria-label="`You rated this stack ${currentJobRating} out of 5`">
+								<span v-for="n in 5" :key="n" class="star-glyph" :class="{ filled: n <= currentJobRating }">★</span>
+							</div>
+							<div v-else class="after-export-stars" role="group" aria-label="Rate this stack">
+								<button v-for="n in 5" :key="n"
+									type="button"
+									class="star-glyph star-btn-inline"
+									:class="{ filled: n <= exportHoverRating }"
+									:aria-label="`${n} star${n === 1 ? '' : 's'}`"
+									@mouseenter="exportHoverRating = n"
+									@mouseleave="exportHoverRating = 0"
+									@focus="exportHoverRating = n"
+									@blur="exportHoverRating = 0"
+									@click="rateFromExport(n)">★</button>
+							</div>
+						</div>
+						<div class="after-export-row">
+							<div class="after-export-copy">
+								<strong>Proud of it?</strong>
+								<span>Show it to other astrophotographers in the Eise Gallery.</span>
+							</div>
 							<button class="btn-publish" @click="openPublishModal('export_popup')">
-								<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /></svg>
-								Publish
+								<span class="btn-icon btn-icon-plus">+</span>
+								Add to gallery
 							</button>
 						</div>
-					</template>
+						<!-- beacon.js auto-tracks outbound clicks, so this needs no
+						     handler to show up as a coffee click from
+						     /post-processor. -->
+						<div class="after-export-row">
+							<div class="after-export-copy">
+								<strong>Happy with the quality?</strong>
+								<span>Please consider donating</span>
+							</div>
+							<a class="eise-cta" href="https://buymeacoffee.com/timing" target="_blank" rel="noopener">Buy me a coffee</a>
+						</div>
+					</div>
 
-					<!-- Outside both branches on purpose: the credit line and the
-					     donation ask belong to every way out of this modal, not just
-					     to the PNG buttons they used to sit under. -->
+					<!-- Outside both branches on purpose: it belongs to every way out
+					     of this modal, not just to the PNG buttons it used to sit
+					     under. The asks that used to share this line are rows in the
+					     card above now. -->
 					<p class="share-note">
 						If you share this, a mention of Eise.app is appreciated.
-						Happy with the quality? Please consider
-						<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener">buying me a coffee</a>.
 					</p>
 				</div>
 			</div>
@@ -444,57 +514,18 @@
 		</div>
 	</div>
 
-	<!-- Rating Popup -->
-	<div v-if="showRatingPopup" class="rating-popup-overlay" @click.self="closeRatingPopup">
-		<div class="rating-popup">
-			<button class="popup-close-x" aria-label="Close" @click="closeRatingPopup" :disabled="ratingSubmitting">×</button>
-			<h3>Rate this stack</h3>
-			<p class="popup-intro">How happy are you with the result? Optional comment helps us improve.</p>
-
-			<div class="rating-stars" role="radiogroup" aria-label="Rating">
-				<button v-for="n in 5" :key="n"
-					type="button"
-					class="star-btn"
-					:class="{ active: n <= (hoverRating || currentRating) }"
-					:aria-label="`${n} star${n === 1 ? '' : 's'}`"
-					:aria-checked="currentRating === n"
-					role="radio"
-					@mouseenter="hoverRating = n"
-					@mouseleave="hoverRating = 0"
-					@click="currentRating = n">
-					{{ n <= (hoverRating || currentRating) ? '★' : '☆' }}
-				</button>
-			</div>
-
-			<textarea
-				v-model="ratingComment"
-				class="rating-comment"
-				rows="4"
-				placeholder="Anything to add? (optional)"
-				:disabled="ratingSubmitting"
-			></textarea>
-
-			<label class="rating-email-label" for="rating-email">
-				Leave your email address if you want help with this stack, or share other thoughts.
-			</label>
-			<input
-				id="rating-email"
-				v-model="ratingEmail"
-				class="rating-email"
-				type="email"
-				inputmode="email"
-				autocomplete="email"
-				placeholder="you@example.com (optional)"
-				:disabled="ratingSubmitting"
-			/>
-
-			<div class="rating-actions">
-				<button class="btn-primary" :disabled="!currentRating || ratingSubmitting" @click="submitRating">
-					{{ ratingSubmitting ? 'Sending...' : 'Send rating' }}
-				</button>
-			</div>
-		</div>
-	</div>
+	<!-- One form behind both buttons, and behind the popup that opens by
+	     itself on a black stack. See StackFeedbackModal.vue. -->
+	<StackFeedbackModal
+		v-if="feedbackKind"
+		:kind="feedbackKind"
+		:trigger="feedbackTrigger"
+		:brightness="stackBrightness"
+		:image="stackImageBlob"
+		:initial-rating="feedbackInitialRating"
+		@close="feedbackKind = null; feedbackInitialRating = 0"
+		@submitted="onFeedbackSubmitted"
+	/>
 
 	<PublishModal
 		v-if="showPublishModal"
@@ -520,15 +551,19 @@ import { download16BitPNG, decodePNG } from '@/utils/png16Encoder.js'
 import { readImageMetadata, writePngMetadataToBlob } from '@/utils/pngMetadata.js'
 import { buildEiseMetadata, describeMetadata } from '@/utils/eiseMetadata.js'
 import { decodeTIFF } from '@/utils/tiffDecoder.js'
+import { measureStackBrightness, describeStackBrightness } from '@/utils/stackBrightness.js'
 import ZoomableCanvas from '@/components/ZoomableCanvas.vue';
 import FileMetaCard from '@/components/FileMetaCard.vue';
 import PublishModal from '@/components/PublishModal.vue';
+import PopupCloseButton from '@/components/PopupCloseButton.vue';
+import StackFeedbackModal from '@/components/StackFeedbackModal.vue';
 import { useTracking } from '@/composables/useTracking';
 import { useProcessingState } from '@/composables/useProcessingState';
 import { useComparisonExport } from '@/composables/useComparisonExport';
 import { useFeedback } from '@/composables/useFeedback';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { useEventBus } from '@/composables/eventBus';
+import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
 import {
 	detectImageFormat,
 	decodeHeicToBlob,
@@ -549,6 +584,7 @@ const directFileInput = ref(null);
 
 const { track } = useTracking();
 const { addLog } = useEventBus();
+const { getLogTail } = useStackLogTelemetry();
 const { openFeedbackAfterDownload } = useFeedback();
 const { inputFilename, getInputFilename, getOutputFilename, getStackJobId, getTrackingContext, sourceFile, sourceColorProfile, setSourceFile, setSourceColorProfile, getStackSettings, clearStackSettings } = useProcessingState();
 const { workerUrl } = useWorkerUrl();
@@ -630,71 +666,126 @@ const publishFromExport = ref(false);
 const didExport = ref(false);
 const publishCanvas = ref(null);
 
-// Rating popup state. Rate button appears whenever a live stack_job_id exists
-// (i.e. we arrived here via a stacking run, not a direct file load) and the
-// job hasn't been rated yet in this session. Fires as a stack_rating tracking
-// event; stack_job_id is spread from getTrackingContext() so analytics can
-// join the rating to the same job as the rest of its stack_* events.
-const showRatingPopup = ref(false);
-const currentRating = ref(0);
-const hoverRating = ref(0);
-const ratingComment = ref('');
-// Optional. Only reason it exists: a 1-star rating with "Missaligned" or
-// "SHows nothing" is a reproducible bug report we currently have no way to
-// reply to. Never required, never pre-filled.
-const ratingEmail = ref('');
-const ratingSubmitting = ref(false);
-const ratedJobIds = ref(new Set());
+// ── Feedback: rating and bad-stack reports ──────────────────────────────────
+//
+// Two buttons, one form (StackFeedbackModal.vue). They were two popups with
+// two copies of the same email field, message box, address validation and
+// submit plumbing; the only real difference is stars versus a category, so
+// that is the only thing that still differs.
+//
+// The automatic half exists because ~1.1% of finished stacks hand this
+// component an image with nothing in it (gallery-api/scripts/black-stack-scan.mjs),
+// and until now the pipeline called that a success: the user got a black canvas
+// and a stack_finished like any other. Measuring here rather than in the
+// stacking worker is deliberate - this is where the float32 buffer the user
+// will actually look at arrives, so it also catches a stack that went black on
+// the way over (a dropped float32 buffer flattening to the 8-bit PNG).
 
-const canRate = computed(() => {
+// null, or the kind of form that is open: 'rate' | 'report'.
+const feedbackKind = ref(null);
+// The PNG the stacker handed over for the image currently on screen, which is
+// what a report attaches. Set per load, so stepping through a batch always
+// offers the stack being looked at.
+const stackImageBlob = ref(null);
+const feedbackTrigger = ref('toolbar');
+// Last brightness measurement for this image. Attached to every report, not
+// just the automatic ones: on a "too dark" complaint it is the first number
+// worth having.
+const stackBrightness = ref(null);
+// jobId -> the rating that was given, so the button can show it back. A plain
+// "rated" flag was not enough once the button started displaying the stars.
+const jobRatings = ref(new Map());
+// One automatic popup per job. Batch Prev/Next re-enters loadImage with the
+// same job id and must not re-open a popup the user already closed.
+const autoReportedJobIds = ref(new Set());
+
+// Both buttons only make sense for an image this app produced. A file opened
+// here directly has no stack to rate or report.
+//
+// Asking for a stack_job_id was not the right test: the batch queue has its own
+// processFile (composables/useBatchProcessing.js) that never calls
+// startNewStackJob, so a batch result carries no job id and both buttons
+// silently disappeared for exactly the runs most likely to need them. What is
+// actually being asked is "did this app make the picture on screen", and
+// stackImageBlob answers that in every mode.
+const canGiveFeedback = computed(() => !!stackImageBlob.value || !!getStackJobId());
+const currentJobRating = computed(() => jobRatings.value.get(getStackJobId()) || 0);
+
+// Hover/focus fill for the inline stars in the export modal. Separate from the
+// modal's own hover state: these live in a different component tree and must
+// not light up when the form's stars are hovered.
+const exportHoverRating = ref(0);
+// Stars already chosen before the form opened, 0 when it was opened cold.
+const feedbackInitialRating = ref(0);
+
+// A star in the export modal is a shortcut into the same form, not a second
+// way to rate. It opens with that many stars already selected, so the click is
+// never thrown away and the person can still add a comment or back out. The
+// export modal stays up behind it: the form is rendered later in the DOM at the
+// same z-index, so it simply paints on top.
+function rateFromExport(n) {
+	exportHoverRating.value = 0;
+	feedbackInitialRating.value = n;
+	openFeedback('rate', 'export_popup');
+}
+
+function openFeedback(kind, trigger) {
+	showKebabMenu.value = false;
+	feedbackTrigger.value = trigger;
+	feedbackKind.value = kind;
+	if (kind === 'rate') track('rate_open', { ...getTrackingContext(), source: trigger === 'export_popup' ? 'export_popup' : 'toolbar' });
+	if (kind === 'report' && trigger === 'manual') track('report_open', { ...getTrackingContext(), source: 'toolbar' });
+}
+
+function onFeedbackSubmitted({ kind, rating }) {
+	if (kind !== 'rate' || !rating) return;
 	const jobId = getStackJobId();
-	if (!jobId) return false;
-	return !ratedJobIds.value.has(jobId);
-});
-
-function openRatingPopup() {
-	currentRating.value = 0;
-	hoverRating.value = 0;
-	ratingComment.value = '';
-	ratingEmail.value = '';
-	showRatingPopup.value = true;
-	track('rate_open', { ...getTrackingContext(), source: 'toolbar' });
+	if (!jobId) return;
+	const next = new Map(jobRatings.value);
+	next.set(jobId, rating);
+	jobRatings.value = next;
 }
 
-function closeRatingPopup() {
-	if (ratingSubmitting.value) return;
-	showRatingPopup.value = false;
-}
-
-async function submitRating() {
-	if (!currentRating.value || ratingSubmitting.value) return;
-	ratingSubmitting.value = true;
+function checkStackBrightness(data, width, height) {
+	let stats;
 	try {
-		const jobId = getStackJobId();
-		const comment = (ratingComment.value || '').trim().slice(0, 1000);
-		// Only send something that looks like an address. A stray character in
-		// the box should not land a junk row in the admin list, and sending
-		// nothing is always a valid outcome here.
-		const emailRaw = (ratingEmail.value || '').trim().slice(0, 254);
-		const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : '';
-		await track('stack_rating', {
-			...getTrackingContext(),
-			rating: currentRating.value,
-			comment: comment || null,
-			has_comment: comment.length > 0,
-			email: email || null,
-			has_email: email.length > 0,
-		});
-		if (jobId) {
-			const next = new Set(ratedJobIds.value);
-			next.add(jobId);
-			ratedJobIds.value = next;
-		}
-		showRatingPopup.value = false;
-	} finally {
-		ratingSubmitting.value = false;
+		stats = measureStackBrightness(data, width, height);
+	} catch (err) {
+		// A measurement must never be the reason an image fails to open.
+		console.warn('Could not measure stack brightness:', err);
+		stackBrightness.value = null;
+		return;
 	}
+	stackBrightness.value = stats;
+	// Logged on every stack, not just the black ones: the healthy numbers are
+	// what makes a black one legible, and the line costs one row in the log.
+	addLog(`[PostProcessor] Stack brightness: ${describeStackBrightness(stats)}`);
+	if (!stats.verdict) return;
+
+	const jobId = getStackJobId();
+	if (jobId && autoReportedJobIds.value.has(jobId)) return;
+	if (jobId) autoReportedJobIds.value = new Set(autoReportedJobIds.value).add(jobId);
+
+	// Fired whether or not the user says anything back. The detection is the
+	// measurement that was missing; the report is a bonus on top of it.
+	// logs_tail rides along because this event is the only place the whole run
+	// is still visible: stack_finished has already fired and the pings have
+	// stopped, so without it the event says "black" and nothing about why.
+	track('stack_black', {
+		...getTrackingContext(),
+		verdict: stats.verdict,
+		peak: stats.max8,
+		mean: Math.round(stats.mean8 * 100) / 100,
+		lit_fraction: stats.litFraction,
+		sampled_px: stats.sampled,
+		output_width: width,
+		output_height: height,
+		...(getLogTail() || {}),
+	});
+
+	openFeedback('report', stats.verdict === 'black' ? 'auto_black' : 'auto_near_black');
 }
+
 
 // Features list - shared between main page and help popup
 const features = [
@@ -1605,10 +1696,18 @@ async function loadImage(file) {
 		if (hasFloat32Data) {
 			image16 = Image16.fromFloat32Array(props.float32Data, props.imageDimensions.width, props.imageDimensions.height);
 			console.log('16-bit image initialized from stacking data:', props.imageDimensions.width, 'x', props.imageDimensions.height);
+			// Only a buffer handed over by the stacker gets checked: a file the
+			// user opened here themselves is theirs, and a black one is not my
+			// bug to apologise for. The same test says whether there is a stack
+			// worth attaching to a report.
+			stackImageBlob.value = file instanceof Blob ? file : null;
+			checkStackBrightness(props.float32Data, props.imageDimensions.width, props.imageDimensions.height);
 		} else if (decoded16Bit) {
+			stackImageBlob.value = null;
 			image16 = Image16.fromFloat32Array(decoded16Bit.data, decoded16Bit.width, decoded16Bit.height);
 			console.log('16-bit image initialized from decoded file:', decoded16Bit.width, 'x', decoded16Bit.height);
 		} else {
+			stackImageBlob.value = null;
 			image16 = Image16.fromImageData(initCanvasImageData);
 			console.log('8-bit image loaded:', width, 'x', height);
 		}
@@ -3140,18 +3239,39 @@ canvas {
 }
 
 /* Toolbar actions wrapper */
-.toolbar-actions {
+.toolbar-actions,
+.toolbar-feedback {
 	display: flex;
 	align-items: center;
 	gap: 8px;
+	flex-wrap: wrap;
 }
 .toolbar-actions > button,
+.toolbar-feedback > button,
 .toolbar-actions .btn-export {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
 	font-size: 14px;
 	line-height: 1;
 }
-/* Secondary toolbar actions (Rate, Publish) sit on the dark work area. */
-.toolbar-actions .btn-rate,
+/* The glyph in front of a label. Slightly larger than the text and never the
+   thing that stretches, so the gap stays even whichever glyph it holds. */
+.btn-icon {
+	flex: 0 0 auto;
+	font-size: 15px;
+	line-height: 1;
+}
+/* A bare + has far less ink than ★ or ⬇, so it needs the extra weight and size
+   to carry the same optical weight beside them. */
+.btn-icon-plus {
+	font-size: 17px;
+	font-weight: 600;
+}
+/* Every button in either group except Export, which is the one primary action
+   on the row. Rate and Report are peers of Publish, not calls to action. */
+.toolbar-feedback .btn-rate,
+.toolbar-feedback .btn-report,
 .toolbar-actions .btn-publish {
 	padding: 8px 15px;
 	border-radius: 7px;
@@ -3160,16 +3280,14 @@ canvas {
 	color: var(--eise-bright);
 	font-weight: 500;
 }
-.toolbar-actions .btn-rate:hover,
+.toolbar-feedback .btn-rate:hover:not(:disabled),
+.toolbar-feedback .btn-report:hover,
 .toolbar-actions .btn-publish:hover {
 	background: rgba(255, 255, 255, 0.11);
 	color: #ffffff;
 }
 /* Export is the primary action. */
 .toolbar-actions .btn-export {
-	display: inline-flex;
-	align-items: center;
-	gap: 3px;
 	padding: 8px 15px;
 	border-radius: 7px;
 	background: var(--eise-gilt);
@@ -3496,25 +3614,8 @@ canvas {
 	padding: 22px 24px 0;
 }
 .modal-head-text { min-width: 0; }
-/* The shared .popup-close-x is absolutely positioned and light-themed for the
-   help and rating popups. In this header it is a flex item, so both have to be
-   undone rather than inherited. */
-.modal-head .popup-close-x {
-	position: static;
-	flex: 0 0 auto;
-	width: 32px;
-	height: 32px;
-	display: grid;
-	place-items: center;
-	border-radius: 7px;
-	background: transparent;
-	border: 1px solid var(--eise-panel-border);
-	color: var(--eise-on-dark);
-}
-.modal-head .popup-close-x:hover {
-	background: rgba(255, 255, 255, 0.07);
-	color: var(--eise-bright);
-}
+/* Nothing to undo any more: PopupCloseButton brings its own appearance and is
+   already a flex item. */
 .export-popup h3 {
 	margin: 0 0 6px;
 	font-size: 18px;
@@ -3864,29 +3965,84 @@ canvas {
 	color: var(--eise-link);
 	font-weight: 600;
 }
-.publish-section {
+/* The two asks under the export options. The old version was a gilt-tinted
+   banner, which put a second gold surface next to the gold Export button and
+   read as an advert. This one borrows the export options' own inset surface
+   instead, so it belongs to the modal, and spends the only gold in it on the
+   stars - which is the one thing here meant to be clicked on sight. */
+.after-export {
+	margin-top: auto;
+	border-radius: 9px;
+	background: rgba(255, 255, 255, 0.04);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.after-export-row {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 14px;
-	margin-top: auto;
-	padding: 12px 14px;
-	border-radius: 9px;
-	background: rgba(217, 169, 74, 0.08);
-	border: 1px solid rgba(217, 169, 74, 0.25);
+	padding: 11px 14px;
 }
-.publish-section-text {
-	font-size: 14px;
-	line-height: 1.45;
-	color: var(--eise-body);
+/* The same hairline the toolbar uses between its rows. Only between rows, so a
+   single-row card (an image opened directly, with nothing to rate) has none. */
+.after-export-row + .after-export-row {
+	border-top: 1px solid var(--eise-panel-line);
+}
+.after-export-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
 	text-wrap: pretty;
 }
-.publish-section-text strong {
+.after-export-copy strong {
+	font-size: 14px;
 	font-weight: 600;
 	color: var(--eise-bright);
 }
+.after-export-copy span {
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--eise-muted-2);
+}
+.after-export-stars {
+	display: flex;
+	flex: 0 0 auto;
+	gap: 1px;
+}
+.star-glyph {
+	font-size: 23px;
+	line-height: 1;
+	color: var(--eise-panel-border);
+}
+.star-glyph.filled {
+	color: #ffc107;
+}
+.star-btn-inline {
+	background: none;
+	border: none;
+	padding: 2px 3px;
+	cursor: pointer;
+	transition: color 0.12s, transform 0.1s;
+}
+.star-btn-inline:hover {
+	transform: scale(1.12);
+}
+.star-btn-inline:focus-visible {
+	outline: 2px solid var(--eise-gilt);
+	outline-offset: 2px;
+	border-radius: 4px;
+}
+/* A receipt, not a control: smaller, and no pointer affordance. */
+.after-export-stars.is-rated .star-glyph {
+	font-size: 18px;
+	padding: 0 1px;
+}
+/* The donation link is .eise-cta, the global gilt button from app.vue - the
+   literal header "Buy me a coffee", not a copy of it. Hand-rolling a lookalike
+   here is how the close button drifted into four different versions. */
 /* Scoped so the toolbar's own .btn-publish keeps its rules. */
-.publish-section .btn-publish {
+.after-export .btn-publish {
 	flex: 0 0 auto;
 	display: inline-flex;
 	align-items: center;
@@ -3900,15 +4056,12 @@ canvas {
 	font-size: 14px;
 	font-weight: 500;
 }
-.publish-section .btn-publish:hover { background: rgba(255, 255, 255, 0.11); }
-.publish-section .btn-publish svg {
-	flex: 0 0 auto;
-	color: var(--eise-gilt-lt);
-}
+.after-export .btn-publish:hover { background: rgba(255, 255, 255, 0.11); }
+.after-export .btn-icon-plus { color: var(--eise-gilt-lt); }
 /* One column once the two would be too narrow to compare crops in. */
 @media (max-width: 860px) {
 	.modal-grid { grid-template-columns: minmax(0, 1fr); }
-	.publish-section { flex-wrap: wrap; }
+	.after-export-row { flex-wrap: wrap; }
 	/* Stacked, a 4:3 preview eats most of the viewport and pushes the export
 	   buttons off-screen. It is only there to confirm which image this is, and
 	   the full-size version is already behind the modal, so it shrinks to a
@@ -3934,160 +4087,36 @@ canvas {
 .btn-publish:hover {
 	background-color: #5a7aec;
 }
-.btn-rate {
-	background-color: #ffc107;
-	color: #111;
-}
-.btn-rate:hover {
-	background-color: #ff9800;
-	color: #111;
-}
 
-/* Rating popup */
-.rating-popup-overlay {
-	position: fixed;
-	top: 0;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	/* See .export-popup-overlay: below the sticky header, not behind it. */
-	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
-	box-sizing: border-box;
-	background: rgba(3, 16, 22, 0.6);
-	backdrop-filter: blur(3px);
-	display: flex;
-	justify-content: center;
-	align-items: center;
-	z-index: 1000;
-}
-/* Dark panel, same treatment as .export-popup — see the note there. */
-.rating-popup {
-	position: relative;
-	background: var(--eise-panel);
-	border: 1px solid var(--eise-panel-border);
-	color: var(--eise-body);
-	border-radius: 14px;
-	padding: 22px 24px 24px;
-	max-width: 440px;
-	width: 100%;
-	max-height: 100%;
-	overflow-y: auto;
-	box-sizing: border-box;
-	box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
-}
-.rating-popup h3 {
-	margin: 0 0 6px;
-	font-size: 18px;
-	font-weight: 600;
-	letter-spacing: -0.01em;
-	color: var(--eise-bright);
-}
-.rating-stars {
-	display: flex;
-	justify-content: center;
-	gap: 4px;
-	margin: 22px 0 18px;
-}
-.star-btn {
+/* Rated: the receipt state. Quieter than the live button and not clickable,
+   but still present - a button that disappears once used reads as a bug. */
+.toolbar-feedback .btn-rate.is-rated {
 	background: transparent;
-	border: none;
-	cursor: pointer;
-	font-size: 40px;
-	line-height: 1;
-	padding: 4px 6px;
-	color: var(--eise-panel-border);
-	transition: color 0.15s, transform 0.1s;
-}
-.star-btn:hover,
-.star-btn.active {
-	color: #ffc107;
-}
-.star-btn:hover {
-	transform: scale(1.1);
-}
-.rating-comment {
-	width: 100%;
-	padding: 10px 11px;
-	background: rgba(255, 255, 255, 0.05);
-	border: 1px solid var(--eise-panel-border);
-	border-radius: 7px;
-	color: var(--eise-bright);
-	font-size: 14px;
-	font-family: inherit;
-	box-sizing: border-box;
-	resize: vertical;
-	min-height: 80px;
-}
-.rating-comment::placeholder,
-.rating-email::placeholder {
-	color: var(--eise-muted);
-}
-.rating-email-label {
-	display: block;
-	margin: 14px 0 6px;
-	font-size: 13px;
-	line-height: 1.5;
 	color: var(--eise-muted-2);
-	text-align: left;
+	cursor: default;
+	opacity: 1;
 }
-.rating-email {
-	width: 100%;
-	height: 38px;
-	padding: 0 11px;
-	background: rgba(255, 255, 255, 0.05);
-	border: 1px solid var(--eise-panel-border);
-	border-radius: 7px;
-	color: var(--eise-bright);
-	font-size: 14px;
-	font-family: inherit;
-	box-sizing: border-box;
+.rated-stars {
+	color: #ffc107;
+	letter-spacing: -1px;
 }
 
-.rating-comment:focus,
-.rating-email:focus {
-	outline: none;
-	border-color: rgba(217, 169, 74, 0.6);
+/* Only when the stack was measured as black. Nothing moves or changes size, so
+   the row does not reflow when it turns on. */
+.toolbar-feedback .btn-report.needs-attention {
+	border-color: var(--eise-gilt);
+	color: var(--eise-gilt-lt);
+	background: rgba(217, 169, 74, 0.12);
 }
-.rating-actions {
-	display: flex;
-	justify-content: flex-end;
-	margin-top: 18px;
-}
-/* Send button: the export modal's primary CTA, not the global light-theme
-   .btn-primary, which renders as a grey slab on this panel. */
-.rating-actions .btn-primary {
-	height: 40px;
-	padding: 0 18px;
-	border-radius: 7px;
-	background: var(--eise-gilt);
-	border: 1px solid transparent;
-	color: var(--eise-panel);
-	font-family: inherit;
-	font-size: 14px;
-	font-weight: 600;
-	cursor: pointer;
-	transition: background-color 0.15s;
-}
-.rating-actions .btn-primary:hover:not(:disabled) { background: #f3d290; }
-.rating-actions .btn-primary:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
-/* The shared .popup-close-x is light-themed for the help popup, which is still
-   light. Scope the dark variant to this panel rather than changing the shared
-   rule, same reason .modal-head overrides it for the export modal. */
-.rating-popup .popup-close-x {
-	border: 1px solid var(--eise-panel-border);
-	border-radius: 7px;
-	color: var(--eise-on-dark);
-}
-.rating-popup .popup-close-x:hover {
-	background: rgba(255, 255, 255, 0.07);
-	color: var(--eise-bright);
-}
+
+
 .export-popup,
 .help-popup { position: relative; }
-.popup-close-x {
+/* The LIGHT close button, and the only popup left that is light. Scoped to it
+   on purpose: this rule used to be the unscoped base that every dark modal
+   inherited and then had to undo, which is how a new modal kept ending up with
+   a bare glyph in a box. Dark modals use PopupCloseButton and never come here. */
+.help-popup .popup-close-x {
 	position: absolute;
 	top: 12px;
 	right: 12px;
@@ -4105,13 +4134,9 @@ canvas {
 	justify-content: center;
 	padding: 0;
 }
-.popup-close-x:hover {
+.help-popup .popup-close-x:hover {
 	background: #f0f0f0;
 	color: #111;
-}
-.popup-close-x:disabled {
-	opacity: 0.4;
-	cursor: not-allowed;
 }
 
 /* Help popup */

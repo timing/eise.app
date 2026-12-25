@@ -131,8 +131,9 @@ function vote(amount) {
 	cursor: pointer;
 	min-width: 64px;
 }
-/* Marks the standing answer while someone is changing it. Same filled look
-   .eise-cta uses on hover, so no new colour enters the palette. */
+/* Marks the standing answer while someone is changing it. Filled gilt, which
+   is the palette's existing emphasis colour - .eise-cta used to use it on
+   hover too, until that became a quieter lift. */
 .poll-btn-active {
 	background: var(--eise-gilt);
 	border-color: var(--eise-gilt);
