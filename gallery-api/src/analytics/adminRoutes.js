@@ -88,7 +88,7 @@ function limitArg(c, fallback = 50) {
   return Math.min(raw, MAX_LIMIT);
 }
 
-export function createAnalyticsAdminRoutes({ db }) {
+export function createAnalyticsAdminRoutes({ db, storage }) {
   const app = new Hono();
 
   app.get('/sites', async c => {
@@ -730,6 +730,88 @@ export function createAnalyticsAdminRoutes({ db }) {
       args: [site, from, to, inc, incBots, ...osF.args, limit],
     });
     return c.json({ items: res.rows });
+  });
+
+  // Everything people said about a stack: star ratings and bad-stack reports in
+  // one feed, newest first.
+  //
+  // One query rather than two endpoints because they are one form in the app
+  // (components/StackFeedbackModal.vue) and one inbox here. `kind` is what the
+  // table splits on; the columns that only apply to one of them come back null
+  // for the other.
+  app.get('/stack-feedback', async c => {
+    const site = siteId(c);
+    if (!site) return c.json({ error: 'site_id required' }, 400);
+    const { from, to } = parseRange(c);
+    const inc = includeAdmin(c);
+    const incBots = includeBots(c);
+    const osF = osFilter(c);
+    const limit = limitArg(c, 200);
+
+    const res = await db.execute({
+      sql: `
+        SELECT ts,
+               event_name AS kind,
+               CAST(json_extract(props_json, '$.rating') AS INTEGER) AS rating,
+               json_extract(props_json, '$.category')      AS category,
+               json_extract(props_json, '$.trigger')       AS trigger,
+               json_extract(props_json, '$.verdict')       AS verdict,
+               -- A rating calls it a comment and a report calls it a message.
+               -- Same box in the same form, so they arrive as one column.
+               COALESCE(json_extract(props_json, '$.comment'),
+                        json_extract(props_json, '$.message')) AS note,
+               json_extract(props_json, '$.email')         AS email,
+               json_extract(props_json, '$.image_path')    AS image_path,
+               json_extract(props_json, '$.image_state')   AS image_state,
+               json_extract(props_json, '$.filename')      AS filename,
+               json_extract(props_json, '$.file_type')     AS file_type,
+               json_extract(props_json, '$.reader')        AS reader,
+               json_extract(props_json, '$.stacking_mode') AS stacking_mode,
+               json_extract(props_json, '$.stack_job_id')  AS stack_job_id
+        FROM events
+        WHERE site_id = ? AND event_name IN ('stack_rating', 'stack_report')
+          AND ts >= ? AND ts < ?
+          AND (? = 1 OR COALESCE(role, '') != 'admin')
+          AND (? = 1 OR bot IS NULL)${osF.sql}
+        ORDER BY ts DESC
+        LIMIT ?
+      `,
+      args: [site, from, to, inc, incBots, ...osF.args, limit],
+    });
+    return c.json({ items: res.rows });
+  });
+
+  // The stack someone attached to their feedback.
+  //
+  // Proxied through here rather than linked from the storage pull zone, which
+  // serves anything in the bucket to anyone holding the URL. These images were
+  // handed over on the promise that they would not be published, so the only
+  // way to see one is to be signed in as the admin. That is also why the admin
+  // page fetches it as a blob: the auth header cannot ride on an <img src>.
+  //
+  // The path is matched against the exact shape POST /feedback-image writes,
+  // so this cannot be walked up into the rest of the bucket.
+  const FEEDBACK_PATH = /^feedback\/\d{4}-\d{2}-\d{2}\/[0-9a-f]{32}\.png$/;
+  app.get('/feedback-image', async c => {
+    if (!storage) return c.json({ error: 'storage not configured' }, 500);
+    const path = c.req.query('path') || '';
+    if (!FEEDBACK_PATH.test(path)) return c.json({ error: 'bad path' }, 400);
+    let res;
+    try {
+      res = await storage.get(path);
+    } catch (e) {
+      return c.json({ error: 'storage read failed' }, 502);
+    }
+    if (!res) return c.json({ error: 'not found' }, 404);
+    return new Response(res.body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        // Never cached by a shared cache: it is admin-only content behind an
+        // Authorization header.
+        'Cache-Control': 'private, max-age=300',
+      },
+    });
   });
 
   // Distinct experiment names ever seen for a site — powers the A/B dropdown

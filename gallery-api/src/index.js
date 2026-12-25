@@ -547,7 +547,7 @@ export function createApp(env, deps = {}) {
   });
 
   if (analyticsDb) {
-    admin.route('/analytics', createAnalyticsAdminRoutes({ db: analyticsDb }));
+    admin.route('/analytics', createAnalyticsAdminRoutes({ db: analyticsDb, storage }));
   }
 
   app.route('/admin', admin);

@@ -21,49 +21,98 @@
 			</div>
 			<div class="control">
 				<label>Show</label>
-				<select v-model="only" @change="applyFilter">
-					<option value="">All ratings</option>
-					<option value="comment">With a comment</option>
+				<select v-model="only">
+					<option value="">Everything</option>
+					<option value="rating">Ratings only</option>
+					<option value="report">Reports only</option>
+					<option value="note">With a note</option>
 					<option value="email">Left an email</option>
+					<option value="image">Sent their stack</option>
 				</select>
 			</div>
 		</div>
 
 		<section>
 			<h3>
-				Ratings
-				<span v-if="ratings.length" class="ratings-summary">
-					{{ ratings.length }} rated{{ ratingsCapped ? ' (most recent, capped)' : '' }},
-					average {{ ratingsAverage }} / 5
-					<span class="ratings-dist">{{ ratingsDistribution }}</span>
+				Feedback
+				<span v-if="allItems.length" class="ratings-summary">
+					{{ items.length }} shown{{ capped ? ' (most recent, capped)' : '' }}
+					<span class="ratings-dist">{{ ratingCount }} ratings, average {{ ratingsAverage }} / 5</span>
+					<span class="ratings-dist">{{ reportCount }} reports</span>
 					<span class="ratings-dist">{{ withEmail }} left an email</span>
+					<span class="ratings-dist">{{ withImage }} sent their stack</span>
 				</span>
 			</h3>
 			<div v-if="loading" class="chart-loading">Loading…</div>
 			<div v-else-if="error" class="breakdown-empty">{{ error }}</div>
-			<div v-else-if="!ratings.length" class="breakdown-empty">No ratings in the selected range.</div>
+			<div v-else-if="!items.length" class="breakdown-empty">Nothing in the selected range.</div>
 			<table v-else class="stats-table">
 				<thead>
 					<tr>
+						<th class="col-expand"></th>
 						<th>When</th>
-						<th>Rating</th>
+						<th>What</th>
 						<th>Email</th>
-						<th>Comment</th>
+						<th>Note</th>
 						<th>Input</th>
-						<th>Mode</th>
 						<th>Job</th>
 					</tr>
 				</thead>
 				<tbody>
-					<tr v-for="r in ratings" :key="r.ts + '-' + r.stack_job_id">
-						<td>{{ formatTs(r.ts) }}</td>
-						<td class="rating-cell">{{ '★'.repeat(r.rating) }}<span class="rating-dim">{{ '★'.repeat(5 - r.rating) }}</span></td>
-						<td><a v-if="r.email" :href="mailto(r)">{{ r.email }}</a></td>
-						<td>{{ r.comment || '' }}</td>
-						<td>{{ [r.file_type, r.reader].filter(Boolean).join(' / ') }}</td>
-						<td>{{ r.stacking_mode }}</td>
-						<td>{{ r.stack_job_id }}</td>
-					</tr>
+					<template v-for="row in items" :key="rowKey(row)">
+						<tr class="row-main" :class="{ expandable: row.image_state === 'sent' && row.image_path }"
+							@click="toggle(row)">
+							<td class="col-expand">
+								<!-- Only a row with a stack behind it opens. Anything
+								     else would be a disclosure that opens to nothing. -->
+								<span v-if="row.image_state === 'sent' && row.image_path" class="caret"
+									:class="{ open: isOpen(row) }">▸</span>
+							</td>
+							<td class="col-when">{{ formatTs(row.ts) }}</td>
+							<td class="col-what">
+								<span v-if="row.kind === 'stack_rating'" class="rating-cell">{{ '★'.repeat(row.rating || 0)
+									}}<span class="rating-dim">{{ '★'.repeat(5 - (row.rating || 0)) }}</span></span>
+								<template v-else>
+									<span class="tag tag-report">Report</span>
+									<span v-if="row.category" class="tag-sub">{{ categoryLabel(row.category) }}</span>
+									<!-- The app opened this one by itself, so the person
+									     did not go looking for the form. Worth knowing
+									     when reading what they wrote. -->
+									<span v-if="row.trigger && row.trigger !== 'manual'" class="tag tag-auto">auto</span>
+								</template>
+							</td>
+							<td><a v-if="row.email" :href="mailto(row)" @click.stop>{{ row.email }}</a></td>
+							<td class="col-note">{{ row.note || '' }}</td>
+							<td class="col-input">
+								{{ [row.file_type, row.reader].filter(Boolean).join(' / ') }}
+								<div v-if="row.filename" class="sub">{{ row.filename }}</div>
+							</td>
+							<td>
+								<!-- Opens the job on the Stack jobs tab, already selected. -->
+								<NuxtLink v-if="row.stack_job_id" :to="`/admin/stack-jobs?job=${row.stack_job_id}`"
+									class="job-link" @click.stop>{{ row.stack_job_id }}</NuxtLink>
+								<span v-else class="sub">—</span>
+							</td>
+						</tr>
+						<tr v-if="isOpen(row)" class="row-image">
+							<td :colspan="7">
+								<div class="image-pane">
+									<div v-if="imageState(row) === 'loading'" class="chart-loading">Loading the stack…</div>
+									<div v-else-if="imageState(row) === 'error'" class="breakdown-empty">
+										Could not load it: {{ images[row.image_path].error }}
+									</div>
+									<template v-else>
+										<img :src="images[row.image_path].url" :alt="`Stack attached to feedback from ${formatTs(row.ts)}`" />
+										<div class="image-meta">
+											<span>{{ row.image_path }}</span>
+											<a :href="images[row.image_path].url"
+												:download="downloadName(row)">Download</a>
+										</div>
+									</template>
+								</div>
+							</td>
+						</tr>
+					</template>
 				</tbody>
 			</table>
 		</section>
@@ -71,14 +120,14 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue';
+import { ref, reactive, computed, inject, onMounted, onBeforeUnmount } from 'vue';
 
 const { apiBase, authHeader, logout } = inject('adminAuth');
 
 const RANGE_STORAGE_KEY = 'eise-admin-ratings-range';
 const SITE_STORAGE_KEY = 'eise-admin-ratings-site';
 
-// Ratings run to tens per quarter, so the useful default range is much wider
+// Feedback runs to tens per quarter, so the useful default range is much wider
 // than the other admin tabs and "all" is a normal view rather than an extreme.
 const ranges = [
 	{ key: '7d', label: 'Last 7 days' },
@@ -87,38 +136,55 @@ const ranges = [
 	{ key: 'all', label: 'All time' },
 ];
 
+// Mirrors REPORT_CATEGORIES in components/StackFeedbackModal.vue. Kept as a
+// lookup rather than shown raw, so the table reads the way the form did.
+const CATEGORY_LABELS = {
+	black: 'Black or almost black',
+	misaligned: 'Misaligned or smeared',
+	soft: 'Soft or noisy',
+	colour: 'Wrong colours',
+	cropped: 'Wrong crop',
+	other: 'Something else',
+};
+
 const sites = ref([]);
 const siteId = ref('');
 const rangeKey = ref('90d');
 const only = ref('');
 
-const allRatings = ref([]);
+const allItems = ref([]);
 const loading = ref(false);
 const error = ref('');
+const openRows = ref(new Set());
+// image_path -> { state, url, error }. Blobs are fetched once and kept for the
+// life of the page; the object URLs are revoked on unmount.
+const images = reactive({});
 
 // Same cap as the analytics tab's table, and reported for the same reason:
 // a truncated slice must not silently describe itself as the whole range.
-const RATINGS_LIMIT = 200;
+const LIMIT = 200;
 
-const ratings = computed(() => {
-	if (only.value === 'email') return allRatings.value.filter(r => r.email);
-	if (only.value === 'comment') return allRatings.value.filter(r => r.comment);
-	return allRatings.value;
+const items = computed(() => {
+	switch (only.value) {
+		case 'rating': return allItems.value.filter(r => r.kind === 'stack_rating');
+		case 'report': return allItems.value.filter(r => r.kind === 'stack_report');
+		case 'note': return allItems.value.filter(r => r.note);
+		case 'email': return allItems.value.filter(r => r.email);
+		case 'image': return allItems.value.filter(r => r.image_state === 'sent' && r.image_path);
+		default: return allItems.value;
+	}
 });
-const ratingsCapped = computed(() => allRatings.value.length >= RATINGS_LIMIT);
-const withEmail = computed(() => allRatings.value.filter(r => r.email).length);
+const capped = computed(() => allItems.value.length >= LIMIT);
+const withEmail = computed(() => allItems.value.filter(r => r.email).length);
+const withImage = computed(() => allItems.value.filter(r => r.image_state === 'sent').length);
+const ratingRows = computed(() => allItems.value.filter(r => r.kind === 'stack_rating' && r.rating));
+const ratingCount = computed(() => ratingRows.value.length);
+const reportCount = computed(() => allItems.value.filter(r => r.kind === 'stack_report').length);
 
 const ratingsAverage = computed(() => {
-	if (!ratings.value.length) return '0.0';
-	const sum = ratings.value.reduce((s, r) => s + Number(r.rating || 0), 0);
-	return (sum / ratings.value.length).toFixed(1);
-});
-
-const ratingsDistribution = computed(() => {
-	const counts = [1, 2, 3, 4, 5].map(
-		(star) => `${star}★ ${ratings.value.filter((r) => Number(r.rating) === star).length}`,
-	);
-	return counts.join(' · ');
+	if (!ratingRows.value.length) return '0.0';
+	const sum = ratingRows.value.reduce((s, r) => s + Number(r.rating || 0), 0);
+	return (sum / ratingRows.value.length).toFixed(1);
 });
 
 onMounted(async () => {
@@ -128,23 +194,25 @@ onMounted(async () => {
 	await fetchSites();
 	if (storedSite && sites.value.find(s => s.site_id === storedSite)) siteId.value = storedSite;
 	if (!siteId.value && sites.value.length) siteId.value = sites.value[0].site_id;
-	if (siteId.value) fetchRatings();
+	if (siteId.value) fetchFeedback();
+});
+
+onBeforeUnmount(() => {
+	for (const entry of Object.values(images)) {
+		if (entry.url) URL.revokeObjectURL(entry.url);
+	}
 });
 
 function onSiteChange() {
 	localStorage.setItem(SITE_STORAGE_KEY, siteId.value);
-	fetchRatings();
+	fetchFeedback();
 }
 
 function setRange(key) {
 	rangeKey.value = key;
 	localStorage.setItem(RANGE_STORAGE_KEY, key);
-	fetchRatings();
+	fetchFeedback();
 }
-
-// Filtering is client-side: the endpoint already caps at 200, so re-querying
-// would only change which 200 we hold without changing what is shown.
-function applyFilter() {}
 
 function currentRangeMs() {
 	const now = Date.now();
@@ -174,20 +242,21 @@ async function fetchSites() {
 	} catch (e) { error.value = e.message; }
 }
 
-async function fetchRatings() {
+async function fetchFeedback() {
 	if (!siteId.value) return;
 	loading.value = true;
 	error.value = '';
+	openRows.value = new Set();
 	try {
 		const { from, to } = currentRangeMs();
 		const params = new URLSearchParams({
 			site_id: siteId.value,
 			from: String(from),
 			to: String(to),
-			limit: String(RATINGS_LIMIT),
+			limit: String(LIMIT),
 		});
-		const body = await apiFetch(`/admin/analytics/stack-ratings?${params}`);
-		allRatings.value = body.items || [];
+		const body = await apiFetch(`/admin/analytics/stack-feedback?${params}`);
+		allItems.value = body.items || [];
 	} catch (e) {
 		error.value = e.message;
 	} finally {
@@ -195,8 +264,53 @@ async function fetchRatings() {
 	}
 }
 
+// ts alone is not unique enough: a rating and its report can share a millisecond
+// when both are submitted from the same form session.
+const rowKey = (r) => `${r.ts}-${r.kind}-${r.stack_job_id || r.filename || ''}`;
+const isOpen = (r) => openRows.value.has(rowKey(r));
+const imageState = (r) => images[r.image_path]?.state || 'loading';
+
+function toggle(row) {
+	if (row.image_state !== 'sent' || !row.image_path) return;
+	const key = rowKey(row);
+	const next = new Set(openRows.value);
+	if (next.has(key)) next.delete(key);
+	else {
+		next.add(key);
+		loadImage(row.image_path);
+	}
+	openRows.value = next;
+}
+
+// Fetched as a blob rather than linked: the image lives behind the admin auth
+// header, which an <img src> cannot carry, and it is deliberately not served
+// from the public pull zone (see /feedback-image in adminRoutes.js).
+async function loadImage(path) {
+	if (images[path]) return;
+	images[path] = { state: 'loading', url: '', error: '' };
+	try {
+		const res = await fetch(`${apiBase}/admin/analytics/feedback-image?path=${encodeURIComponent(path)}`, {
+			headers: { Authorization: authHeader.value },
+			credentials: 'include',
+		});
+		if (res.status === 401) { logout(); throw new Error('unauthorized'); }
+		if (!res.ok) throw new Error(`${res.status}`);
+		const blob = await res.blob();
+		images[path] = { state: 'ready', url: URL.createObjectURL(blob), error: '' };
+	} catch (e) {
+		images[path] = { state: 'error', url: '', error: e.message };
+	}
+}
+
 function formatTs(ts) {
 	return new Date(Number(ts)).toLocaleString();
+}
+
+const categoryLabel = (value) => CATEGORY_LABELS[value] || value;
+
+function downloadName(row) {
+	const base = (row.filename || row.stack_job_id || 'stack').replace(/[^\w.-]+/g, '_');
+	return `${base}.png`;
 }
 
 // Pre-fill the reply with what is needed to actually help, so answering does
@@ -204,8 +318,9 @@ function formatTs(ts) {
 function mailto(r) {
 	const lines = [
 		'', '', '---',
-		`Rating: ${r.rating}/5`,
-		r.comment ? `Your note: ${r.comment}` : null,
+		r.kind === 'stack_rating' ? `Rating: ${r.rating}/5` : `Report: ${categoryLabel(r.category) || 'no category'}`,
+		r.note ? `Your note: ${r.note}` : null,
+		r.filename ? `File: ${r.filename}` : null,
 		`Job: ${r.stack_job_id || 'unknown'}`,
 		`Input: ${[r.file_type, r.reader].filter(Boolean).join(' / ') || '?'}`,
 	].filter(Boolean);
@@ -251,4 +366,55 @@ function mailto(r) {
 .rating-dim { color: #ddd; }
 .chart-loading { color: #999; font-size: 12px; padding: 6px 0; }
 .breakdown-empty { color: #999; font-size: 12px; padding: 6px 0; }
+
+/* ── this tab's own ─────────────────────────────────────────────────────── */
+.col-expand { width: 22px; padding-right: 0; }
+.col-when { white-space: nowrap; color: #666; }
+.col-what { white-space: nowrap; }
+.col-note { max-width: 32ch; }
+.col-input { white-space: nowrap; }
+.row-main.expandable { cursor: pointer; }
+.row-main.expandable:hover { background: #fafafa; }
+.caret {
+	display: inline-block;
+	color: #999;
+	transition: transform 0.12s;
+}
+.caret.open { transform: rotate(90deg); }
+.tag {
+	display: inline-block;
+	padding: 1px 6px;
+	border-radius: 4px;
+	font-size: 11px;
+	font-weight: bold;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.tag-report { background: #fde8e6; color: #a3342a; }
+/* The app raised this one, not the person. Different thing, quieter mark. */
+.tag-auto { background: #eee; color: #777; margin-left: 4px; }
+.tag-sub { margin-left: 6px; color: #555; }
+.sub { color: #999; font-size: 11px; }
+.job-link { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.row-image > td { background: #fafafa; }
+.image-pane { padding: 6px 0 10px; }
+.image-pane img {
+	display: block;
+	max-width: 100%;
+	max-height: 520px;
+	border: 1px solid #ddd;
+	border-radius: 4px;
+	/* The point of looking is usually "is it black", so it needs a ground that
+	   is not black and not white. */
+	background: repeating-conic-gradient(#eee 0% 25%, #fff 0% 50%) 50% / 16px 16px;
+}
+.image-meta {
+	display: flex;
+	gap: 14px;
+	align-items: center;
+	margin-top: 6px;
+	font-size: 11px;
+	color: #888;
+	font-family: ui-monospace, Menlo, monospace;
+}
 </style>

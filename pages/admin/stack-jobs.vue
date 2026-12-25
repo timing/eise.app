@@ -152,9 +152,11 @@
 </template>
 
 <script setup>
-import { ref, inject, onMounted, computed } from 'vue';
+import { ref, inject, onMounted, computed, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
 const { apiBase, authHeader, logout } = inject('adminAuth');
+const route = useRoute();
 
 const RANGE_STORAGE_KEY = 'eise-admin-stack-jobs-range';
 const SITE_STORAGE_KEY = 'eise-admin-stack-jobs-site';
@@ -196,8 +198,20 @@ onMounted(async () => {
 	if (!siteId.value && sites.value.length) siteId.value = sites.value[0].site_id;
 	if (siteId.value) {
 		await fetchOsOptions();
-		fetchJobs();
+		await fetchJobs();
 	}
+	// ?job=<id> opens that job straight away. The Ratings tab links here with
+	// it, so a report can be read against the run it describes without pasting
+	// an id across tabs. Deliberately independent of the list: the job may be
+	// older than the selected range, or filtered out of it entirely, and it
+	// should still open.
+	if (route.query.job) selectJob(String(route.query.job));
+});
+
+// Clicking a Ratings link while already on this tab changes the query without
+// remounting, so the mount hook above would never fire a second time.
+watch(() => route.query.job, (job) => {
+	if (job && job !== selectedJobId.value) selectJob(String(job));
 });
 
 function setRange(key) {
