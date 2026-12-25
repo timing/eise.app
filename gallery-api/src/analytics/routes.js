@@ -44,6 +44,7 @@ const KNOWN_EVENTS = new Set([
   'pageview', 'human_interaction', 'click_ext', 'download', 'try_sample',
   'stack_start', 'stack_step', 'stack_ping', 'stack_finished', 'stack_failed',
   'stack_abandoned', 'stack_cancelled', 'stack_reader_fallback', 'stack_rating',
+  'stack_black', 'stack_report', 'report_open',
   'batch_stack_finished', 'gpu_condition', 'file_rejected',
   'post_open', 'post_failed', 'export', 'publish_open',
   'rate_open', 'affiliate_click', 'mailinglist_signup', 'license_price_vote',

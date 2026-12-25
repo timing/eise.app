@@ -127,6 +127,10 @@ export function createApp(env, deps = {}) {
   const maxImageBytes = Number(env.MAX_IMAGE_BYTES || 20 * 1024 * 1024);
   const maxThumbBytes = 500 * 1024;
   const rateLimitMax = Number(env.RATE_LIMIT_MAX_PER_HOUR || 5);
+  // Higher than the submission cap on purpose: someone fighting a broken stack
+  // legitimately tries several files in an hour, and every one of those reports
+  // is worth having. Still bounded, because this endpoint writes to storage.
+  const feedbackImageMax = Number(env.FEEDBACK_IMAGE_MAX_PER_HOUR || 15);
   const rateLimitWindowMs = 60 * 60 * 1000;
 
   const envOrigins = (env.CORS_ORIGIN || 'http://localhost:3000,https://eise.app').split(',').map(s => s.trim());
@@ -259,6 +263,67 @@ export function createApp(env, deps = {}) {
     });
 
     return c.json({ id, status: 'pending' }, 201);
+  });
+
+  // The stack a person chose to attach to a rating or a bad-stack report.
+  //
+  // Not a submission, and the separation is structural: the bytes go under a
+  // `feedback/` prefix and the row goes in `feedback_images`, while every
+  // gallery read selects FROM submissions. Nothing that exists can approve,
+  // feature, list or serve one of these. See the note on the table in db.js.
+  //
+  // Same two guards as POST /submissions, for the same reason: a multipart
+  // POST is a CORS-simple request, so the custom header is what forces the
+  // preflight that the origin list then fails.
+  app.post('/feedback-image', async c => {
+    if (!originAllowed(c)) return c.json({ error: 'bad origin' }, 403);
+    const ip = clientIp(c);
+    const authed = await verifyUploadToken(uploadSecret, c.req.header('x-upload-token'), ip)
+      || electronGraceActive(c.req.header('origin'));
+    if (!authed) {
+      return c.json({ error: 'Upload token missing or expired. Reload the page and try again.' }, 403);
+    }
+
+    // Counted before parseBody, so a caller over the cap never makes us buffer
+    // the image first.
+    if (ip) {
+      const recent = await db.execute({
+        sql: `SELECT COUNT(*) AS cnt FROM feedback_images WHERE ip = ? AND created_at > ?`,
+        args: [ip, Date.now() - rateLimitWindowMs],
+      });
+      if (Number(recent.rows[0]?.cnt || 0) >= feedbackImageMax) {
+        return c.json({ error: `Rate limit: max ${feedbackImageMax} attachments per hour.` }, 429);
+      }
+    }
+
+    const body = await c.req.parseBody();
+    const kind = (body.kind || '').toString().trim();
+    if (kind !== 'rate' && kind !== 'report') return c.json({ error: 'kind must be rate or report' }, 400);
+    const jobId = (body.stack_job_id || '').toString().trim().slice(0, 32) || null;
+
+    const image = body.image;
+    if (!(image instanceof File)) return c.json({ error: 'image required' }, 400);
+    if (image.size > maxImageBytes) return c.json({ error: 'image too large' }, 400);
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    if (!isPng(bytes)) return c.json({ error: 'image must be PNG' }, 400);
+
+    // No MIN_IMAGE_SIDE check, unlike /submissions. A broken stack is evidence
+    // at any size, and a black 126x126 result is exactly the kind of thing
+    // worth receiving.
+    const { width, height } = pngDimensions(bytes);
+
+    const id = randId();
+    // Date-prefixed so a month of reports reads as one folder in the storage UI.
+    const day = new Date().toISOString().slice(0, 10);
+    const path = `feedback/${day}/${id}.png`;
+    await storage.put(path, bytes, 'image/png');
+    await db.execute({
+      sql: `INSERT INTO feedback_images (id, kind, stack_job_id, path, bytes, width, height, ip, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, kind, jobId, path, bytes.length, width || null, height || null, ip, Date.now()],
+    });
+
+    return c.json({ id, path }, 201);
   });
 
   // Homepage card. Returns the admin-picked stack, falling back to the newest

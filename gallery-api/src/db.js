@@ -67,6 +67,32 @@ const MIGRATIONS = [
   // read it with scripts/upload-auth-census.mjs. NULL on rows predating the
   // guards entirely.
   `ALTER TABLE submissions ADD COLUMN upload_auth TEXT`,
+  // Stacks people attach to a rating or a bad-stack report. Deliberately its
+  // own table and its own storage prefix rather than a `submissions` row with
+  // a flag: every gallery read in index.js selects FROM submissions, so an
+  // attached stack cannot be approved, featured, listed or served as a
+  // published image by any code path that exists. That is what makes "It won't
+  // be published" a property of the schema instead of a promise in the copy.
+  //
+  // The row carries no title, name or description, because the form collects
+  // none: this is evidence, not a submission.
+  `CREATE TABLE IF NOT EXISTS feedback_images (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    stack_job_id TEXT,
+    path TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    ip TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_images_created ON feedback_images(created_at DESC)`,
+  // Backs the per-IP hourly cap in POST /feedback-image.
+  `CREATE INDEX IF NOT EXISTS idx_feedback_images_ip ON feedback_images(ip, created_at)`,
+  // Joins an attachment back to the stack_report / stack_rating event that
+  // describes it.
+  `CREATE INDEX IF NOT EXISTS idx_feedback_images_job ON feedback_images(stack_job_id)`,
 ];
 
 export function createDb(env) {
