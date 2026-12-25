@@ -4,6 +4,7 @@
  */
 
 import { Output, Mp4OutputFormat, BufferTarget, EncodedVideoPacketSource, EncodedPacket } from 'mediabunny';
+import { commonFrameSize, centerCropFloat32 } from './stackAlignment.js';
 
 /**
  * Check if WebCodecs video encoding is supported
@@ -52,15 +53,24 @@ export async function encodeFramesToMP4(frames, options = {}) {
 		throw new Error('No frames to encode');
 	}
 
-	// Get dimensions from first frame
-	const { width, height } = frames[0];
+	// The video is one size, so every frame has to be that size. Frames can
+	// arrive a few pixels apart when one stack's crop landed differently, and
+	// putImageData would anchor those top left: the planet would jump. Crop the
+	// set to its smallest frame instead, centred, which is what the alignment
+	// pass does too.
+	const { width, height } = commonFrameSize(frames);
+	const sizedFrames = frames.map(f => ({
+		float32Data: centerCropFloat32(f.float32Data, f.width, f.height, width, height),
+		width,
+		height
+	}));
 
 	// Ensure dimensions are even (required for H.264)
 	const videoWidth = width % 2 === 0 ? width : width + 1;
 	const videoHeight = height % 2 === 0 ? height : height + 1;
 
 	// Build frame sequence with holds and optional ping-pong
-	const frameSequence = buildFrameSequence(frames, { pingPong, holdFirstFrame, holdLastFrame });
+	const frameSequence = buildFrameSequence(sizedFrames, { pingPong, holdFirstFrame, holdLastFrame });
 	const totalFrames = frameSequence.length;
 
 	if (onProgress) onProgress(0, totalFrames, 'Initializing encoder...');

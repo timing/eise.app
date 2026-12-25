@@ -156,7 +156,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import PostProcessor from '@/components/PostProcessor.vue';
-import { alignStackedImages, float32ToBlob } from '@/utils/stackAlignment.js';
+import { alignStackedImages, commonFrameSize, float32ToBlob } from '@/utils/stackAlignment.js';
 import { useProcessingState } from '@/composables/useProcessingState.js';
 import { isVideoEncodingSupported, encodeFramesToMP4, downloadBlob as downloadVideoBlob } from '@/utils/videoEncoder.js';
 
@@ -749,19 +749,24 @@ const videoPreviewCoverage = computed(() => {
 });
 
 // Same precedence as exportVideo(): processed, then aligned, then as stacked.
+// The size travels with the source so the preview can crop the set to one
+// frame without decoding everything first.
 function previewSourceFor(index) {
 	const result = props.results[index];
 	const processed = processedResults.value[result.id];
-	if (processed?.float32Data) return { float32: processed };
+	if (processed?.float32Data) return { float32: processed, width: processed.width, height: processed.height };
 	const aligned = alignedResults.value?.[index];
-	if (aligned?.blob) return { blob: aligned.blob };
-	if (aligned?.float32Data) return { float32: aligned };
-	if (result.result?.blob) return { blob: result.result.blob };
-	if (result.result?.float32Data) return { float32: result.result };
+	if (aligned?.blob) return { blob: aligned.blob, width: aligned.width, height: aligned.height };
+	if (aligned?.float32Data) return { float32: aligned, width: aligned.width, height: aligned.height };
+	if (result.result?.blob) return { blob: result.result.blob, width: result.result.width, height: result.result.height };
+	if (result.result?.float32Data) return { float32: result.result, width: result.result.width, height: result.result.height };
 	return null;
 }
 
-async function makePreviewBitmap(source) {
+// The encoder crops a mixed-size set to its smallest frame, centred, and so
+// does alignment. The preview has to do the same or it would play a set the
+// export will not produce.
+async function makePreviewBitmap(source, frame) {
 	let bitmap;
 	if (source.blob) {
 		bitmap = await createImageBitmap(source.blob);
@@ -774,14 +779,24 @@ async function makePreviewBitmap(source) {
 		for (let i = 0; i < n; i++) rgba[i] = float32Data[i] * 255;
 		bitmap = await createImageBitmap(new ImageData(rgba, width, height));
 	}
-	const scale = PREVIEW_MAX_DIM / Math.max(bitmap.width, bitmap.height);
-	if (scale >= 1) return bitmap;
-	try {
-		const small = await createImageBitmap(bitmap, {
-			resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
-			resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
+
+	const cropW = Math.min(Number.isFinite(frame?.width) ? frame.width : bitmap.width, bitmap.width);
+	const cropH = Math.min(Number.isFinite(frame?.height) ? frame.height : bitmap.height, bitmap.height);
+	const sx = Math.round((bitmap.width - cropW) / 2);
+	const sy = Math.round((bitmap.height - cropH) / 2);
+	const crops = cropW !== bitmap.width || cropH !== bitmap.height;
+
+	const scale = PREVIEW_MAX_DIM / Math.max(cropW, cropH);
+	if (scale >= 1 && !crops) return bitmap;
+	const resize = scale < 1
+		? {
+			resizeWidth: Math.max(1, Math.round(cropW * scale)),
+			resizeHeight: Math.max(1, Math.round(cropH * scale)),
 			resizeQuality: 'high'
-		});
+		}
+		: {};
+	try {
+		const small = await createImageBitmap(bitmap, sx, sy, cropW, cropH, resize);
 		bitmap.close?.();
 		return small;
 	} catch {
@@ -854,12 +869,16 @@ async function startVideoPreview() {
 	if (previewTimer) clearInterval(previewTimer);
 	previewTimer = null;
 	videoPreviewReady.value = false;
-	const bitmaps = [];
+	const sources = [];
 	for (let i = 0; i < props.results.length; i++) {
 		const source = previewSourceFor(i);
-		if (!source) continue;
+		if (source) sources.push(source);
+	}
+	const frame = sources.length ? commonFrameSize(sources) : null;
+	const bitmaps = [];
+	for (const source of sources) {
 		try {
-			bitmaps.push(await makePreviewBitmap(source));
+			bitmaps.push(await makePreviewBitmap(source, frame));
 		} catch (err) {
 			console.warn('[Video] Preview frame failed to decode:', err.message);
 		}

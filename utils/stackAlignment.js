@@ -256,11 +256,14 @@ export function calculateAlignmentTransforms(analyses, options = {}) {
         const a10 = sinA * sr00 + cosA * sr10;
         const a11 = sinA * sr01 + cosA * sr11;
 
-        // For translation, we need to account for the full affine transform
-        // dst = A * (src - imgCenter) + imgCenter + (dx, dy)
-        // We want srcCentroid -> refCentroid:
-        // refCentroid = A * (srcCentroid - imgCenter) + imgCenter + (dx, dy)
-        // (dx, dy) = refCentroid - A * (srcCentroid - imgCenter) - imgCenter
+        // For translation, we need to account for the full affine transform.
+        // Both the shader and the canvas fallback work in centre-relative
+        // coordinates: dstFromOutputCentre = A * srcFromInputCentre + (dx, dy).
+        // Keeping it centre-relative is what lets the output frame be a
+        // different size from the input one, which is how the set is cropped
+        // down to its smallest stack. The target is where the planet sits in
+        // the reference stack, measured from THAT stack's centre - not from
+        // this one's, which may be a different size.
 
         const imgCx = analysis.width / 2;
         const imgCy = analysis.height / 2;
@@ -271,8 +274,8 @@ export function calculateAlignmentTransforms(analyses, options = {}) {
         const transformedX = a00 * srcRelX + a01 * srcRelY;
         const transformedY = a10 * srcRelX + a11 * srcRelY;
 
-        const dx = ref.centroid.x - transformedX - imgCx;
-        const dy = ref.centroid.y - transformedY - imgCy;
+        const dx = (ref.centroid.x - ref.width / 2) - transformedX;
+        const dy = (ref.centroid.y - ref.height / 2) - transformedY;
 
         return {
             dx, dy,
@@ -300,8 +303,14 @@ export async function applyAlignmentTransform(result, transform, options = {}) {
         Math.abs(affine.a10) < 0.0001 &&
         Math.abs(affine.a11 - 1) < 0.0001;
 
+    // A smaller output frame is a crop, which is a real change even when the
+    // stack needs no moving at all: the reference stack of a set with mixed
+    // sizes hits exactly that case.
+    const resizes = outputWidth !== result.width || outputHeight !== result.height;
+
     // Skip if no transform needed
-    const needsTransform = Math.abs(dx) >= 0.5 ||
+    const needsTransform = resizes ||
+                           Math.abs(dx) >= 0.5 ||
                            Math.abs(dy) >= 0.5 ||
                            !isIdentity;
 
@@ -377,7 +386,9 @@ async function applyAlignmentTransformCanvas(result, transform, options = {}) {
     const srcCenterY = result.height / 2;
 
     dstCtx.save();
-    dstCtx.translate(srcCenterX + dx, srcCenterY + dy);
+    // Output centre, not input centre: the two differ once the set is cropped
+    // down to its smallest stack.
+    dstCtx.translate(outputWidth / 2 + dx, outputHeight / 2 + dy);
     // Apply affine matrix using setTransform (a, b, c, d, e, f)
     // Canvas: | a  c  e |   Our affine: | a00  a01 |
     //         | b  d  f |               | a10  a11 |
@@ -406,13 +417,56 @@ async function float32ToBlob(float32Data, width, height) {
 }
 
 /**
+ * The frame every stack in a set has to fit in: the smallest width and the
+ * smallest height present, which need not come from the same stack. Stacks of
+ * one subject can end up a few pixels apart when the crop detector lands
+ * differently on one of the files, and a set of mixed sizes cannot be aligned
+ * (the transforms would land in different coordinate systems) or encoded (the
+ * video takes its size from the first frame and clips the rest).
+ */
+export function commonFrameSize(results) {
+    return {
+        width: Math.min(...results.map(r => r.width)),
+        height: Math.min(...results.map(r => r.height))
+    };
+}
+
+/**
+ * Centre crop float32 RGBA to a smaller frame. Returns the input untouched
+ * when it is already the right size.
+ */
+export function centerCropFloat32(float32Data, width, height, outWidth, outHeight) {
+    if (outWidth === width && outHeight === height) return float32Data;
+
+    const offsetX = Math.round((width - outWidth) / 2);
+    const offsetY = Math.round((height - outHeight) / 2);
+    const out = new Float32Array(outWidth * outHeight * 4);
+
+    for (let y = 0; y < outHeight; y++) {
+        const srcStart = ((y + offsetY) * width + offsetX) * 4;
+        out.set(float32Data.subarray(srcStart, srcStart + outWidth * 4), y * outWidth * 4);
+    }
+    return out;
+}
+
+/**
  * Align all stacked images - center + scale alignment
+ *
+ * Every stack comes back in the same frame: the smallest one in the set. The
+ * crop is folded into the alignment transform rather than run as a pass of its
+ * own, so an odd-sized stack is resampled once, not twice.
  */
 export async function alignStackedImages(stackedResults, options = {}) {
     const { onProgress = null, threshold = 0.05 } = options;
 
     if (stackedResults.length <= 1) {
         return stackedResults;
+    }
+
+    const output = commonFrameSize(stackedResults);
+    const mixedSizes = stackedResults.some(r => r.width !== output.width || r.height !== output.height);
+    if (mixedSizes) {
+        console.log(`[Alignment] Stacks differ in size (${stackedResults.map(r => `${r.width}x${r.height}`).join(', ')}); cropping all to ${output.width}x${output.height}`);
     }
 
     // Step 1: Analyze all images (find centroid + radius)
@@ -458,7 +512,7 @@ export async function alignStackedImages(stackedResults, options = {}) {
         const aligned = await applyAlignmentTransform(
             stackedResults[i],
             transforms[i],
-            { outputWidth: stackedResults[i].width, outputHeight: stackedResults[i].height }
+            { outputWidth: output.width, outputHeight: output.height }
         );
         alignedResults.push({
             ...stackedResults[i],
@@ -474,6 +528,8 @@ export { float32ToBlob };
 
 export default {
     analyzeImage,
+    commonFrameSize,
+    centerCropFloat32,
     calculateAlignmentTransforms,
     applyAlignmentTransform,
     alignStackedImages,
