@@ -22,10 +22,20 @@ export function useContinuousStacking() {
     const results = ref([]);
     const isProcessing = ref(false);
     const currentPercentage = ref(0);
+    // Why the last run ended, for the terminal analytics event app.vue fires
+    // when isProcessing drops. Before this existed the catch below logged the
+    // error and returned, so a continuous run that died (GPU device loss being
+    // the common one) emitted no stack_failed and landed in analytics as a
+    // silent job. Measured over the 30 days to 2026-12-25: 530 continuous
+    // starts, 2 stack_finished, 324 silent (61%) against 27% for single mode.
+    // See gallery-api/scripts/continuous-mode-silents.mjs.
+    const lastError = ref(null);
+    const wasCancelled = ref(false);
     let cancelled = false;
 
     function cancel() {
         cancelled = true;
+        wasCancelled.value = true;
         isProcessing.value = false;
         addLog('Continuous Stacking: Cancellation requested');
     }
@@ -46,6 +56,8 @@ export function useContinuousStacking() {
 
         isProcessing.value = true;
         cancelled = false;
+        wasCancelled.value = false;
+        lastError.value = null;
         results.value = [];
 
         const snapshots = [];
@@ -148,9 +160,18 @@ export function useContinuousStacking() {
 
         } catch (error) {
             if (!cancelled) {
+                lastError.value = error?.message || String(error);
                 addLog(`Continuous Stacking error: ${error.message}`);
                 console.error(error);
             }
+        }
+
+        // A run can also finish without throwing and still have produced
+        // nothing (every snapshot returned null). Same user-visible outcome as
+        // a throw, so give it a reason too rather than letting it read as a
+        // clean finish with zero results.
+        if (!cancelled && !lastError.value && results.value.length === 0) {
+            lastError.value = 'continuous stacking produced 0 stacks';
         }
 
         isProcessing.value = false;
@@ -163,6 +184,8 @@ export function useContinuousStacking() {
         cancel,
         results,
         isProcessing,
-        currentPercentage
+        currentPercentage,
+        lastError,
+        wasCancelled
     };
 }

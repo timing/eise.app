@@ -22,7 +22,9 @@ const {
 	cancel: cancelContinuous,
 	results: continuousResults,
 	isProcessing: isContinuousProcessing,
-	currentPercentage: continuousPercentage
+	currentPercentage: continuousPercentage,
+	lastError: continuousError,
+	wasCancelled: continuousCancelled
 } = useContinuousStacking();
 
 const { track, trackHumanInteraction } = useTracking();
@@ -246,6 +248,11 @@ let lastStackStepTs = 0;
 // One-shot guard for the pagehide/visibilitychange abandoned beacon (see the
 // pagehide handler below). Reset on each stack start.
 let stackAbandonedFired = false;
+// One-shot guard for the continuous-mode terminal. Continuous runs can reach
+// the terminal from two directions -- the completion watcher, or the user
+// clicking a snapshot in ContinuousStackingResults while the run is still
+// going -- and both must not double-fire. Reset on each stack start.
+let continuousTerminalFired = false;
 
 // stack_ping: 2s heartbeat emitted while a stack is in flight. Fills the
 // blind spot between stack_step checkpoints — half the silent-death bucket
@@ -337,6 +344,7 @@ function startStackPing() {
 	unhandledErrorCount = 0;
 	lastUnhandledError = null;
 	stackAbandonedFired = false;  // Fresh job: allow one abandoned event again.
+	continuousTerminalFired = false;
 	resetLogCursor();  // Only ship logs from this run onward; drain the retry buffer too.
 	// Sync trace state so terminal fires in other components (FileUploader
 	// cancel, VideoFrameProcessor cancel) can pick up ms_since_start / last_step
@@ -646,6 +654,13 @@ watch(isShowingContinuousResults, (newValue) => {
 
 // Auto-navigate when complete
 watch(isContinuousProcessing, (isNowProcessing) => {
+    // Nothing produced and the user didn't abort: the run died. Fire the
+    // terminal here rather than in the composable so it carries the same ping
+    // snapshot / job props every other terminal does.
+    if (!isNowProcessing && isShowingContinuousResults.value && continuousResults.value.length === 0 && !continuousCancelled.value) {
+        failContinuousJob(continuousError.value);
+        return;
+    }
     if (!isNowProcessing && isShowingContinuousResults.value && continuousResults.value.length > 0) {
         addLog('Continuous Stacking: Complete, transitioning to post-processor');
         
@@ -667,6 +682,10 @@ watch(isContinuousProcessing, (isNowProcessing) => {
 });
 
 function handleContinuousSelected(result) {
+	// Reachable from the completion watcher above OR from a user click on a
+	// snapshot mid-run, so this is the one chokepoint both success routes pass
+	// through. finishContinuousJob is one-shot.
+	finishContinuousJob();
 	isShowingContinuousResults.value = false;
     
     // Transform all results into the format used by the Batch Post Processor
@@ -861,6 +880,47 @@ function handleWebGPUCancel() {
 	}
 	qualityWorkers.value = null;
 	qualityFrameReReader.value = null;
+	isProcessing.value = false;
+}
+
+// Continuous mode has its own terminal path. handleStackedImageReady below
+// returns early while isShowingContinuousResults is true, and the success
+// route out of continuous mode is handleContinuousSelected -> navigateTo,
+// which never touched the beacon. Combined with the swallowed catch in
+// useContinuousStacking, that left continuous runs with no terminal event at
+// all: 530 starts in the 30 days to 2026-12-25 produced 2 stack_finished and
+// 324 silent jobs (61%, vs 27% for single mode), which is 13% of the entire
+// silent bucket. These two functions close that.
+function finishContinuousJob() {
+	if (continuousTerminalFired) return;
+	continuousTerminalFired = true;
+	stackInFlight = false;
+	stopStackPing();
+	const tail = getLogTail();
+	track('stack_finished', {
+		...getStackJobProps(),
+		...(tail || {}),
+		snapshot_count: continuousResults.value.length,
+	});
+}
+
+function failContinuousJob(reason) {
+	if (continuousTerminalFired) return;
+	continuousTerminalFired = true;
+	stackInFlight = false;
+	// Snapshot before stopping pings so the terminal carries the same
+	// mem/visibility/timing context the pings were carrying. A lost GPU device
+	// is the common cause here and it shows up in mem_used_mb.
+	const snap = stackPingSnapshot();
+	const tail = getLogTail();
+	stopStackPing();
+	track('stack_failed', {
+		...snap,
+		...(tail || {}),
+		reason: String(reason || 'unknown').slice(0, 150),
+		component: 'useContinuousStacking',
+		failed_in: 'continuous',
+	});
 	isProcessing.value = false;
 }
 
