@@ -793,20 +793,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // RGBA to u8 grayscale shader for template matching
 // Input: Float32 RGBA (0.0-1.0), Output: u8 grayscale (one byte per pixel)
-// 2×2 box-filter downscale from packed-u8 RGBA (input: u32 array, 4 bytes/px)
-// to packed-u8 RGBA output at half width×half height. Used by the low-res
-// crop-detect path so momentsPixelBuffer at src/2 × src/2 fits under the
-// device's maxStorageBufferBindingSize for 4000×3000+ smartphone photos.
-// Output centroid/bounds coordinates are scaled ×2 back to source space in
-// the analyzeBatch result-building code.
-export const rgbaDownscale2xShader = `
+// f×f box-filter downscale from packed-u8 RGBA (input: u32 array, 4 bytes/px)
+// to packed-u8 RGBA output at srcWidth/f × srcHeight/f. Used by the low-res
+// crop-detect path so momentsPixelBuffer fits under the device's
+// maxStorageBufferBindingSize for 4000×3000+ smartphone photos.
+//
+// `factor` is chosen per device by chooseAnalyzeFactor() in
+// public/gpu/analyzeScale.js, NOT fixed at 2: a 128MB binding limit (the WebGPU spec floor, which
+// is what ~43% of Android reports) needs f=4 for a 24MP frame where f=2 still
+// overflows. Output centroid/bounds coordinates are scaled back to source
+// space by the same factor in the analyzeBatch result-building code.
+export const rgbaDownscaleShader = `
 struct Params {
     srcWidth: u32,
     srcHeight: u32,
     dstWidth: u32,
     dstHeight: u32,
     batchSize: u32,
-    _pad0: u32,
+    factor: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -824,9 +828,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // 2×2 source block; clamp against odd source dimensions.
-    let sx0 = dx * 2u;
-    let sy0 = dy * 2u;
+    // fac x fac source block; clamp against dimensions that do not divide
+    // evenly. Deliberately NOT named f: that is the frame index above, and
+    // shadowing it silently breaks srcFrameStride for every frame past the
+    // first (and WGSL rejects the redeclaration outright).
+    let fac = max(params.factor, 1u);
+    let sx0 = dx * fac;
+    let sy0 = dy * fac;
     let srcStride = params.srcWidth;
     let srcFrameStride = params.srcWidth * params.srcHeight;
 
@@ -835,8 +843,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var bSum: u32 = 0u;
     var aSum: u32 = 0u;
     var cnt: u32 = 0u;
-    for (var oy: u32 = 0u; oy < 2u; oy = oy + 1u) {
-        for (var ox: u32 = 0u; ox < 2u; ox = ox + 1u) {
+    for (var oy: u32 = 0u; oy < fac; oy = oy + 1u) {
+        for (var ox: u32 = 0u; ox < fac; ox = ox + 1u) {
             let sx = sx0 + ox;
             let sy = sy0 + oy;
             if (sx < params.srcWidth && sy < params.srcHeight) {
@@ -850,6 +858,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    cnt = max(cnt, 1u);
     let r = rSum / cnt;
     let g = gSum / cnt;
     let b = bSum / cnt;

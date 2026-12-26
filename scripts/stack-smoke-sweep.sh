@@ -26,6 +26,8 @@ DIB_AVI="$SRC/2026-04-24-215942-Moon-Bin1 LPRO -9.7C.avi"      # DIB 8-bit, raw 
 MJPEG_AVI="$SRC/mjpeg-out_150.avi"                             # MJPEG, useAviReader
 FMP4_AVI="$SRC/ffmpeg-2022-12-15-2112_9-TW-RGB-Mars.avi"       # needs FFmpeg
 SER="$SRC/16bit-Jupiter__000008__23-06-53__data_trimmed_1-200.ser"
+DNG_DIR="$SRC/raw dng"                                         # camera RAW, LibRaw -> debayer lane
+RW2_DIR="$SRC/raw rw2"
 MP4="$SRC/2026-03-21-2044_5-TW-RGB-Jup.mp4"                    # mediabunny
 PNG="$SRC/2022-12-15-2112_9-TW-RGB-Mars_pss.png"
 
@@ -43,6 +45,12 @@ cut_clip "$WORK/mjpeg-edge.avi" "$MJPEG_AVI" 80 || true
 cp -n "$WORK/rawA.avi" "$WORK/UPPERCASE.AVI" 2>/dev/null
 cp -n "$PNG" "$WORK/img1.png" 2>/dev/null
 cp -n "$PNG" "$WORK/img2.png" 2>/dev/null
+# CASES is word-split on whitespace, so anything under a directory with a space
+# in its name ("raw dng") has to be staged under a space-free path first.
+cp -n "$DNG_DIR/Lights_0004_20260302_220811373000000.dng" "$WORK/raw1.dng" 2>/dev/null
+cp -n "$DNG_DIR/Lights_0005_20260302_2208135000000.dng"   "$WORK/raw2.dng" 2>/dev/null
+cp -n "$RW2_DIR/P1019118.RW2" "$WORK/raw1.rw2" 2>/dev/null
+cp -n "$RW2_DIR/P1019119.RW2" "$WORK/raw2.rw2" 2>/dev/null
 
 # name | expectation | extra args | files...
 CASES=(
@@ -60,6 +68,18 @@ CASES=(
     "batch-raw-avi|post-processor|--mode batch|$WORK/rawA.avi $WORK/rawB.avi"
     "combine-mjpeg-refused|error|--mode combine|$MJPEG_AVI $MJPEG_AVI"
     "combine-ser-plus-avi-refused|error|--mode combine|$SER $WORK/rawA.avi"
+    # Camera RAW. The DNGs are 24MB Bayer frames named the way Android
+    # astro-capture apps name them, which is what the analytics says the mobile
+    # RAW traffic actually brings.
+    "raw-dng-sequence|post-processor||$WORK/raw1.dng $WORK/raw2.dng"
+    "raw-rw2-sequence|post-processor||$WORK/raw1.rw2 $WORK/raw2.rw2"
+    # Same files with the analysis downscale FLOOR forced to 2. On a desktop
+    # GPU the automatic factor is 1, so this is the only case in the sweep that
+    # actually runs decimateBayerFrames — the path 12-24MP mobile RAW depends
+    # on. A pass here and a fail above (or vice versa) localises the problem.
+    "raw-dng-low-res|post-processor|--low-res|$WORK/raw1.dng $WORK/raw2.dng"
+    "single-ser-low-res|post-processor|--low-res|$SER"
+    "single-png-low-res|post-processor|--low-res|$WORK/img1.png"
 )
 # mjpeg-edge.avi is cut from the part of the MJPEG source where the planet sits
 # against the frame edge, so every frame is rejected as cut-off. That used to

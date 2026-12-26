@@ -305,7 +305,7 @@
 
 					<label v-if="useGPU" class="panel-check">
 						<input type="checkbox" v-model="lowResCropDetectValue" />
-						Low-res crop detection (halves memory needed)
+						Always use low-res analysis (faster, less memory)
 					</label>
 				</div>
 			</div>
@@ -708,10 +708,16 @@ onMounted(async () => {
 		selectedMaxFrames.value = 100;
 	}
 
-	// Mobile default: enable low-res crop detection unless the user already
+	// Mobile default: analyse at reduced resolution unless the user already
 	// chose otherwise. Runs after loadSettings so a persisted `false` isn't
 	// overwritten. isMobile is injected at layout level so it's authoritative
 	// (matches the value the FFmpeg-fallback code uses, isMobileDevice below).
+	//
+	// This is now a SPEED default, not a correctness one. The analyze worker
+	// picks its own downscale factor from the device's buffer limit, so a frame
+	// that needs reducing gets reduced whether or not this is ticked; ticking it
+	// only raises the floor to 2x. Left on for mobile because halving the
+	// analysis still costs nothing that matters there and is markedly faster.
 	if (!hadLowResSetting && isMobile.value) {
 		setLowResCropDetect(true);
 	}

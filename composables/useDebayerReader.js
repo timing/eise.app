@@ -653,6 +653,7 @@ export function useDebayerReader() {
                 requestId,
                 metadataOnly,
                 grayOnly,
+                lowResCropDetect: useProcessingState().getLowResCropDetect(),
             });
         });
     }
@@ -705,7 +706,13 @@ export function useDebayerReader() {
      */
     async function assertGpuCanFitFrame(width, height, bitDepth) {
         const info = await getGpuMaxBatchInfo(width, height, bitDepth);
-        if (info.deviceCanFit !== false) return info.maxBatch;
+        // Judge on what the ANALYSIS passes will do, not on full resolution.
+        // They downscale by a device-chosen factor, so most frames that do not
+        // fit at source size are still fine — refusing them here is what sent
+        // 12MP phone RAW to "open this on a desktop" on a phone that could
+        // have analysed it at a quarter of the pixels.
+        const canFit = info.deviceCanFitAnalysis ?? info.deviceCanFit;
+        if (canFit !== false) return info.maxBatch;
 
         const mp = (width * height / 1e6).toFixed(1);
         const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -919,6 +926,7 @@ export function useDebayerReader() {
                 metadataOnly,
                 grayOnly,
                 nextBatchFrames,
+                lowResCropDetect: useProcessingState().getLowResCropDetect(),
             });
         });
     }

@@ -69,6 +69,10 @@ Cache-Control: no-cache, must-revalidate
 Cross-Origin-Embedder-Policy: require-corp
 Cache-Control: no-cache, must-revalidate
 
+/gpu/analyzeScale.js
+Cross-Origin-Embedder-Policy: require-corp
+Cache-Control: no-cache, must-revalidate
+
 # libraw-wasm is served from public/ rather than bundled (see libRawLoader.js:
 # its pthreads build references itself as a worker, which makes Vite's worker
 # pass recurse until the build OOMs). index.js spawns worker.js, worker.js

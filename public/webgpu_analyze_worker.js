@@ -22,7 +22,7 @@ import {
     mono16CropFloat32Shader,
     demosaicCropShader,
     demosaicGrayShader,
-    rgbaDownscale2xShader
+    rgbaDownscaleShader
 } from './gpu/shaders.js';
 
 import {
@@ -36,6 +36,13 @@ import {
     readbackBuffer,
     assertBufferFits
 } from './gpu/helpers.js';
+
+import {
+    ANALYZE_SIZE_FLOOR,
+    calcLargestPerFrameBufferBytes,
+    chooseAnalyzeFactor,
+    decimateBayerFrames
+} from './gpu/analyzeScale.js';
 
 console.log('webgpu_analyze_worker.js loaded (v4)');
 
@@ -493,10 +500,12 @@ let boundsReductionPipeline = null;
 let centroidPipeline = null;
 let blurPipeline = null;  // Gaussian blur for noise reduction before bounds detection
 let sharpnessFinalPipeline = null;  // Final reduction: workgroup sums → 2 floats per frame
-// 2× box-filter downscale for the low-res crop-detect path. Lazily created on
-// first analyzeBatch call that requests lowResCropDetect: we don't want to pay
-// the pipeline compile cost on init for users who never enable the setting.
-let rgbaDownscale2xPipeline = null;
+// f×f box-filter downscale for the reduced-resolution analysis path, where f
+// is chosen per device by chooseAnalyzeFactor. Serves the already-RGB 8-bit
+// lanes; Bayer input is shrunk before upload instead (decimateBayerFrames),
+// because this pipeline runs after demosaic and the buffer it would read is
+// the one that overflowed.
+let rgbaDownscalePipeline = null;
 // Downsampled RGBA output buffer (packed u8, 4 B/px, sized for downsampled
 // dimensions × batchSize). Reused across analyzeBatch calls when dimensions
 // haven't changed. Nulled when analyzeBuffers cache invalidates.
@@ -626,7 +635,7 @@ async function init() {
     centroidPipeline = await createPipeline(device, centroidShader, 'centroid');
     blurPipeline = await createPipeline(device, blurShader, 'blur');
     sharpnessFinalPipeline = await createPipeline(device, sharpnessFinalShader, 'sharpnessFinal');
-    rgbaDownscale2xPipeline = await createPipeline(device, rgbaDownscale2xShader, 'rgbaDownscale2x');
+    rgbaDownscalePipeline = await createPipeline(device, rgbaDownscaleShader, 'rgbaDownscale');
 
     isReady = true;
     deviceLost = false;
@@ -692,20 +701,14 @@ function calcPerFrameBufferBytes(width, height, bitDepth = 8) {
 }
 
 /**
- * Per-frame contribution to the LARGEST single buffer. maxBufferSize is a
- * per-buffer limit in WebGPU (not a total-memory budget), so batch sizing
- * should be constrained by the biggest buffer, not the sum. Reduction buffers
- * scale with numWorkgroups (not pixelCount) and are always tiny — skipped here.
+ * The cap that actually bites. maxStorageBufferBindingSize is a per-BINDING
+ * limit, not a memory budget: devices refusing a 211MB binding routinely report
+ * maxBufferSize of 2-4GB. Take the smaller of the two, because a buffer has to
+ * satisfy both. Falls back to the WebGPU spec floors when there is no device.
  */
-function calcLargestPerFrameBufferBytes(width, height, bitDepth = 8) {
-    const pixelCount = width * height;
-    const rgbaBpp = bitDepth === 16 ? 16 : 4;
-    return pixelCount * Math.max(
-        4,          // pixelBuffer
-        rgbaBpp,    // rgbaBuffer (4 or 16 B/px)
-        6 * 4,      // momentsPixelBuffer — usually the largest at 24 B/px
-        4 * 4       // boundsPixelBuffer
-    );
+function analyzeBindingLimitBytes() {
+    if (!device) return 128 * 1024 * 1024;
+    return Math.min(device.limits.maxBufferSize, device.limits.maxStorageBufferBindingSize);
 }
 
 function getAnalyzeBuffers(batchSize, width, height, bitDepth = 8, analyzeWidth = width, analyzeHeight = height) {
@@ -897,7 +900,12 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
         throw new Error('WebGPU not initialized or device lost');
     }
     const batchSize = frames.length;
-    const pixelCount = width * height;
+
+    // Dimensions as the CALLER sees them. Whatever we do to the data on the way
+    // through, the result reports this space: result.width/height, and bounds
+    // and centroid once scaled back up by `factor`.
+    const srcWidth = width;
+    const srcHeight = height;
 
     // Determine if we need demosaic (bayerPattern >= 0 means Bayer data)
     const needsDemosaic = bayerPattern >= 0;
@@ -906,25 +914,66 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     // 16-bit SER: needs 4x larger RGBA buffer for Float32 output (preserves precision)
     const bitDepth = needsDemosaic ? detectBitDepth(frames) : 8;
 
-    // Low-res crop-detect: 2× box-filter downscale before grayscale, so the
-    // moments/bounds/tenengrad buffers are sized off half-dims. Only supported
-    // for 8-bit RGBA input (the packed-u8 downscale shader). Bayer + 16-bit
-    // paths ignore the flag and run at full source resolution. Also gated on
-    // "big enough to matter" — sub-64px frames get no benefit from halving and
-    // the downscale shader assumes analyze dims are strictly smaller than
-    // source dims (see the downscaledRgbaSize placeholder path in
-    // getAnalyzeBuffers). Buffer-exceeds failures in the wild are all
-    // 4000×3000+ smartphone photos anyway.
-    const SIZE_FLOOR = 64;
-    const downsample = lowResCropDetect && !needsDemosaic && bitDepth === 8
-        && width >= SIZE_FLOOR && height >= SIZE_FLOOR;
-    const factor = downsample ? 2 : 1;
-    const analyzeWidth = downsample ? Math.ceil(width / factor) : width;
-    const analyzeHeight = downsample ? Math.ceil(height / factor) : height;
+    // Pick the analysis resolution for THIS device.
+    //
+    // This used to be a fixed 2x, gated to 8-bit non-Bayer input, and applied
+    // only when the user ticked the box. That left the two cases that actually
+    // fail in the wild unserved: a 24MP frame still overflows a 128MB binding
+    // at half resolution and needs a quarter, and camera RAW never qualified at
+    // all because it is Bayer and 16-bit. So the factor is now chosen from the
+    // device's own limit, and the manual setting only raises the floor.
+    //
+    // Only the pure analysis passes downscale. The preview path asks for full
+    // demosaiced colour (grayOnly=false, metadataOnly=false) and must keep
+    // source resolution, so it is excluded.
+    const analysisOnly = grayOnly || metadataOnly;
+    const bigEnough = width >= ANALYZE_SIZE_FLOOR && height >= ANALYZE_SIZE_FLOOR;
+    let factor = (analysisOnly && bigEnough)
+        ? chooseAnalyzeFactor(width, height, bitDepth, analyzeBindingLimitBytes(), lowResCropDetect ? 2 : 1)
+        : 1;
+
+    // Two different mechanisms, because they have to act at different points:
+    //   Bayer  -> shrink the mosaic BEFORE upload. The RGBA downscale shader
+    //             runs after demosaic, by which time the 16 B/px rgbaBuffer it
+    //             reads is itself over the limit (201MB for a 12.6MP RAW).
+    //   8-bit RGBA -> shrink on the GPU after upload, as before, but now by a
+    //             device-chosen factor instead of always 2.
+    // 16-bit non-Bayer (mono16) has no downscale path yet and stays full-res.
+    let decimated = false;
+    let shaderDownscale = false;
+    if (factor > 1) {
+        if (needsDemosaic) {
+            const dec = decimateBayerFrames(frames, width, height, factor);
+            if (dec.width < width) {
+                frames = dec.frames;
+                width = dec.width;
+                height = dec.height;
+                decimated = true;
+            } else {
+                factor = 1;
+            }
+        } else if (bitDepth === 8) {
+            shaderDownscale = true;
+        } else {
+            factor = 1;
+        }
+    }
+
+    // After decimation `width`/`height` ARE the analysis dimensions, so every
+    // buffer below sizes off them and nothing else needs to know.
+    const pixelCount = width * height;
+    const analyzeWidth = shaderDownscale ? Math.ceil(width / factor) : width;
+    const analyzeHeight = shaderDownscale ? Math.ceil(height / factor) : height;
     const analyzePixelCount = analyzeWidth * analyzeHeight;
     const numWorkgroups = Math.ceil(analyzePixelCount / 256);
 
-    console.log(`[GPU] analyzeBatch: bitDepth=${bitDepth}, batchSize=${batchSize}, needsDemosaic=${needsDemosaic}, downsample=${downsample}${downsample ? ` (${width}×${height}→${analyzeWidth}×${analyzeHeight})` : ''}`);
+    // A decimated run produces rgba/gray at the reduced size, which would not
+    // match the source-space width/height the result reports. Nothing consumes
+    // them on that path (the decimating callers read bounds and sharpness), so
+    // skip the readback rather than hand back a mislabelled buffer.
+    const skipPixelReadback = grayOnly || decimated;
+
+    console.log(`[GPU] analyzeBatch: bitDepth=${bitDepth}, batchSize=${batchSize}, needsDemosaic=${needsDemosaic}, factor=${factor}${factor > 1 ? ` via ${decimated ? 'bayer-decimate' : 'rgba-shader'} (${srcWidth}×${srcHeight}→${analyzeWidth}×${analyzeHeight})` : ''}`);
 
     // Wait for analyze slot BEFORE getting buffers (only 1 analyzeBatch at a time since buffers aren't double-buffered)
     await acquireAnalyzeSlot();
@@ -1079,15 +1128,15 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     // Reads rgbaBuffer (full source), writes downscaledRgbaBuffer at half dims.
     // Its own submit so the driver sees a clear boundary (also gives TDR a
     // fresh window; same reasoning as the analyzeBatch split above).
-    if (downsample) {
+    if (shaderDownscale) {
         const dsParams = new ArrayBuffer(32);
-        new Uint32Array(dsParams, 0, 5).set([width, height, analyzeWidth, analyzeHeight, batchSize]);
+        new Uint32Array(dsParams, 0, 6).set([width, height, analyzeWidth, analyzeHeight, batchSize, factor]);
         queue.writeBuffer(buffers.downscaleParamsBuffer, 0, dsParams);
-        const dsBindGroup = createBindGroup(device, rgbaDownscale2xPipeline, [
+        const dsBindGroup = createBindGroup(device, rgbaDownscalePipeline, [
             buffers.downscaleParamsBuffer, buffers.rgbaBuffer, buffers.downscaledRgbaBuffer
         ]);
         const encoder = device.createCommandEncoder();
-        addComputePass(encoder, rgbaDownscale2xPipeline, dsBindGroup,
+        addComputePass(encoder, rgbaDownscalePipeline, dsBindGroup,
             [Math.ceil(analyzeWidth / 16), Math.ceil(analyzeHeight / 16), batchSize]);
         logGpuSubmit('analyzeBatch:rgba-downscale-2x');
         queue.submit([encoder.finish()]);
@@ -1111,7 +1160,7 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     // Use Float32 shader for 16-bit RGBA (4 floats per pixel), regular shader for 8-bit (packed u32).
     // Grayscale reads from downscaledRgbaBuffer when downsampling, rgbaBuffer otherwise.
     const grayPipeline = bitDepth === 16 ? grayscaleFloat32Pipeline : grayscalePipeline;
-    const grayInputBuffer = downsample ? buffers.downscaledRgbaBuffer : buffers.rgbaBuffer;
+    const grayInputBuffer = shaderDownscale ? buffers.downscaledRgbaBuffer : buffers.rgbaBuffer;
     const grayBindGroup = createBindGroup(device, grayPipeline, [
         buffers.paramsBuffer, grayInputBuffer, buffers.grayBuffer
     ]);
@@ -1261,7 +1310,7 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
         buffers.circularityReadback,
         buffers.boundsReadback,
     ];
-    if (!grayOnly) mappedReadbacks.push(buffers.rgbaReadback, buffers.grayReadback);
+    if (!skipPixelReadback) mappedReadbacks.push(buffers.rgbaReadback, buffers.grayReadback);
     try {
         await safeMapAsync(buffers.reductionReadback, GPUMapMode.READ);
         await safeMapAsync(buffers.circularityReadback, GPUMapMode.READ);
@@ -1271,7 +1320,7 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
         circularityData = new Float32Array(buffers.circularityReadback.getMappedRange().slice(0, circularityCopySize));
         boundsData = new Uint32Array(buffers.boundsReadback.getMappedRange().slice(0, boundsCopySize));
 
-        if (!grayOnly) {
+        if (!skipPixelReadback) {
             await safeMapAsync(buffers.rgbaReadback, GPUMapMode.READ);
             await safeMapAsync(buffers.grayReadback, GPUMapMode.READ);
             // RGBA data type depends on bit depth:
@@ -1351,13 +1400,14 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
             circularity,
             tiltAngle,
             bounds,
-            width,
-            height,
+            width: srcWidth,
+            height: srcHeight,
+            analyzeFactor: factor,
             index: frames[i].index
         };
 
         // Extract RGBA and grayscale for this frame (skip in grayOnly mode)
-        if (!grayOnly && rgbaData) {
+        if (!skipPixelReadback && rgbaData) {
             // Size depends on bit depth: 4 bytes/pixel (8-bit) or 16 bytes/pixel (16-bit Float32)
             const elementsPerPixel = bitDepth === 16 ? 4 : 4;  // 4 floats or 4 bytes
             const frameRgba = rgbaData.slice(i * pixelCount * elementsPerPixel, (i + 1) * pixelCount * elementsPerPixel);
@@ -2805,7 +2855,18 @@ self.addEventListener('message', async (e) => {
         const rawBatch = Math.min(batchByBinding, batchByTotal);
         const deviceCanFit = rawBatch >= 1;
         const maxBatch = Math.max(1, rawBatch);
-        self.postMessage({ type: 'max-batch-size', maxBatch, deviceCanFit, perFrameBytes, maxBufferSize, maxBindingSize, largestPerFrame });
+        // What the ANALYSIS passes will actually do, which is the question the
+        // caller's "should I refuse this file" gate needs answered. They run at
+        // the auto-chosen factor, so a frame that cannot be analysed at full
+        // resolution is usually still perfectly analysable — refusing it on the
+        // full-resolution number is what produced the "too large for this
+        // mobile GPU" dead end. maxBatch itself stays on the conservative
+        // full-resolution figure: a smaller batch is always safe.
+        const analyzeFactor = chooseAnalyzeFactor(width, height, bitDepth, effectiveLimit, 1);
+        const analyzeLargest = calcLargestPerFrameBufferBytes(
+            Math.ceil(width / analyzeFactor), Math.ceil(height / analyzeFactor), bitDepth);
+        const deviceCanFitAnalysis = analyzeLargest * 1.2 <= effectiveLimit;
+        self.postMessage({ type: 'max-batch-size', maxBatch, deviceCanFit, perFrameBytes, maxBufferSize, maxBindingSize, largestPerFrame, analyzeFactor, deviceCanFitAnalysis });
         return;
     }
 

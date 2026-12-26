@@ -42,6 +42,13 @@ const headed = argv.includes('--headed') && argv.splice(argv.indexOf('--headed')
 // requestAdapter() returns null: the same no_adapter state a Chrome on Linux
 // without Vulkan reports, and the one behind the "can't access the GPU" card.
 const noGpu = argv.includes('--no-gpu') && argv.splice(argv.indexOf('--no-gpu'), 1);
+// --low-res forces the "Always use low-res analysis" setting on, which raises
+// the analysis downscale FLOOR to 2. On a desktop GPU the automatic factor is
+// almost always 1 (the buffer limits are generous), so without this the
+// reduced-resolution path never executes here and a sweep on this machine
+// cannot tell you whether it works. With it on, a 16-bit Bayer file exercises
+// decimateBayerFrames end to end, which is the path mobile camera RAW takes.
+const lowRes = argv.includes('--low-res') && argv.splice(argv.indexOf('--low-res'), 1);
 const timeoutMs = Number(flag('timeout', '600')) * 1000;
 const files = argv.map(f => path.resolve(f));
 
@@ -58,10 +65,21 @@ const page = await browser.newPage();
 page.on('console', (m) => {
     const t = m.text();
     if (m.type() === 'error') console.log('  [page error]', t.slice(0, 200));
-    else if (/Reader|reader|stacking|Stack|fallback|mediabunny|ffmpeg/i.test(t)) console.log('  [page]', t.slice(0, 160));
+    else if (/Reader|reader|stacking|Stack|fallback|mediabunny|ffmpeg|analyzeBatch: bitDepth/i.test(t)) console.log('  [page]', t.slice(0, 160));
 });
 page.on('pageerror', (e) => console.log('  [page exception]', e.message));
 page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await d.dismiss(); });
+
+if (lowRes) {
+    // Seeded before any page script runs, so FileUploader's loadSettings sees
+    // it and its "user has never touched this" mobile default does not fight.
+    await page.addInitScript(() => {
+        const raw = localStorage.getItem('eise-settings');
+        const parsed = raw ? JSON.parse(raw) : {};
+        parsed.lowResCropDetect = true;
+        localStorage.setItem('eise-settings', JSON.stringify(parsed));
+    });
+}
 
 await page.goto(origin, { waitUntil: 'domcontentloaded' });
 
@@ -120,8 +138,16 @@ if (hasDialog) {
 const started = Date.now();
 let lastCaption = '';
 let outcome = null;
+// The app navigates when it reaches the post-processor, and a poll that lands
+// mid-navigation throws "Execution context was destroyed". That is the harness
+// racing the page, not a failed stack: it reproduced roughly 1 run in 6 on an
+// unchanged case and turned a passing sweep into two phantom failures. Treat
+// the teardown errors as "ask again in a moment".
+const TRANSIENT = /Execution context was destroyed|Target closed|Target page, context or browser has been closed|frame was detached/i;
 while (Date.now() - started < timeoutMs) {
-    const state = await page.evaluate(() => {
+    let state;
+    try {
+        state = await page.evaluate(() => {
         // index.vue keeps the colour-profile and quality steps mounted behind
         // v-show, so presence in the DOM says nothing. Only a laid-out element
         // is actually on screen.
@@ -138,8 +164,13 @@ while (Date.now() - started < timeoutMs) {
             quality: visible('.quality-selector, .threshold-controls'),
             cancelled: visible('.cancelled-message'),
             caption: document.querySelector('.caption')?.innerText?.trim() || '',
-        };
-    });
+            };
+        });
+    } catch (e) {
+        if (!TRANSIENT.test(e?.message || '')) throw e;
+        await page.waitForTimeout(250);
+        continue;
+    }
     if (state.caption && state.caption !== lastCaption) {
         lastCaption = state.caption;
         console.log(`  ${state.caption}`);

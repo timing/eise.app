@@ -76,13 +76,22 @@ const sourceColorProfile = ref(null);
 const stackSettings = ref(null);
 
 const stackingMode = ref('single'); // 'single' or 'continuous'
-// When true, crop-detection analyze runs at half resolution (fixed 2× box-
-// filter downscale). Trade-off: ~1 source-pixel error in the initial centroid,
-// well inside the 8 px template-match search radius; in exchange the
-// momentsPixelBuffer drops from 24 B/px × sourcePixels to a quarter of that,
-// which is what fixes the Android momentsPixelBuffer-exceeds-device-limit
-// failures on 4000×3000+ smartphone photos. Default is initialized in
-// FileUploader based on isMobileDevice: on by default on mobile, off on desktop.
+// A FLOOR on the analysis downscale, not the on/off switch it used to be.
+//
+// The analyze worker now picks its own factor from the device's reported
+// maxStorageBufferBindingSize (chooseAnalyzeFactor in public/gpu/analyzeScale.js):
+// 1 when the frame fits at full resolution, 2, 4 or 8 when it does not. That is
+// what stops a 12MP phone RAW dead-ending on "too large for this mobile GPU"
+// when 43% of Android reports the 128MB WebGPU spec floor as its binding limit.
+// This flag only says "never analyse at full resolution even if it would fit",
+// i.e. the user trading a little analysis precision for speed.
+//
+// Trade-off at 2x: ~1 source-pixel error in the initial centroid, well inside
+// the 8 px template-match search radius. Higher factors are only chosen when
+// the alternative is not analysing the frame at all.
+//
+// Default is initialized in FileUploader based on isMobileDevice: on by default
+// on mobile, off on desktop.
 const lowResCropDetect = ref(false);
 // Advanced opt-in: show the Bayer colour profile picker on every raw file,
 // even when the file already names its pattern. Off by default so SER files
