@@ -30,6 +30,8 @@ DNG_DIR="$SRC/raw dng"                                         # camera RAW, Lib
 RW2_DIR="$SRC/raw rw2"
 MP4="$SRC/2026-03-21-2044_5-TW-RGB-Jup.mp4"                    # mediabunny
 PNG="$SRC/2022-12-15-2112_9-TW-RGB-Mars_pss.png"
+TIF_DIR="$SRC/jupiter tifs"                                    # 16-bit RGB TIFF, useImageReader
+NEF_DIR="$SRC/raw nef"                                         # Nikon Z 8, one frame per compression mode
 
 cut_clip() {  # cut_clip <dest> <source> <frames> [seek]
     local dest="$1" src="$2" frames="$3" seek="${4:-0}"
@@ -51,6 +53,17 @@ cp -n "$DNG_DIR/Lights_0004_20260302_220811373000000.dng" "$WORK/raw1.dng" 2>/de
 cp -n "$DNG_DIR/Lights_0005_20260302_2208135000000.dng"   "$WORK/raw2.dng" 2>/dev/null
 cp -n "$RW2_DIR/P1019118.RW2" "$WORK/raw1.rw2" 2>/dev/null
 cp -n "$RW2_DIR/P1019119.RW2" "$WORK/raw2.rw2" 2>/dev/null
+# Six frames of one capture, all 704x760. The other two groups in that folder
+# are different sizes, and a sequence of mixed dimensions is a separate thing
+# to test, not this one.
+cp -n "$TIF_DIR/2023-11-05-1628_8-KL-IR685-Jup_lapl6_ap259.tif" "$WORK/jup1.tif" 2>/dev/null
+cp -n "$TIF_DIR/2023-11-05-1630_9-KL-IR685-Jup_lapl6_ap259.tif" "$WORK/jup2.tif" 2>/dev/null
+cp -n "$TIF_DIR/2023-11-05-1633_0-KL-IR685-Jup_lapl6_ap259.tif" "$WORK/jup3.tif" 2>/dev/null
+# Same Z 8, same 90 seconds, different compression mode. The pair is the whole
+# test: if both ever land on the same outcome, the NEFCompression check has
+# either stopped firing or started firing on files that decode fine.
+cp -n "$NEF_DIR/Nikon_Z8_raw_14_bit_lossless_compression.NEF" "$WORK/z8-lossless.nef" 2>/dev/null
+cp -n "$NEF_DIR/Nikon_Z8_high_efficiency_low.NEF"             "$WORK/z8-he.nef" 2>/dev/null
 
 # name | expectation | extra args | files...
 CASES=(
@@ -73,6 +86,26 @@ CASES=(
     # RAW traffic actually brings.
     "raw-dng-sequence|post-processor||$WORK/raw1.dng $WORK/raw2.dng"
     "raw-rw2-sequence|post-processor||$WORK/raw1.rw2 $WORK/raw2.rw2"
+    # 16-bit RGB TIFF from AutoStakkert, multi-strip, uncompressed. The TIFF
+    # lane had no case at all until a user stacked 28 of them to black
+    # (job 01gybxgf, 2026-12-26) and nothing in the repo could say whether the
+    # format worked. utils/tiffDecoder.js is the only decoder in the app that
+    # is ours rather than the browser's, which is reason enough on its own.
+    "single-tif|post-processor||$WORK/jup1.tif"
+    "tif-sequence|post-processor||$WORK/jup1.tif $WORK/jup2.tif $WORK/jup3.tif"
+    # Nikon NEF, one frame per compression mode. High Efficiency uses a
+    # licensed codec libraw-wasm has no decoder for; it used to fail with "no
+    # sensor data returned" only after the whole sequence had been opened (21
+    # sessions in 120 days, one of them 279 frames). It now fails immediately
+    # with the mode named, which is what `error` asserts here.
+    #
+    # NOTE: nef-lossless passing does NOT mean a 45.7 MP NEF stacks correctly.
+    # This harness only asserts the post-processor is reached, and at 8280x5520
+    # the analyze reduction asks for 178538 workgroups on X against a 65535
+    # cap, which invalidates the pass and zeroes every sharpness score. Read
+    # the case as "routing works", no more, until that is fixed.
+    "nef-lossless|post-processor||$WORK/z8-lossless.nef"
+    "nef-high-efficiency|error||$WORK/z8-he.nef"
     # Same files with the analysis downscale FLOOR forced to 2. On a desktop
     # GPU the automatic factor is 1, so this is the only case in the sweep that
     # actually runs decimateBayerFrames — the path 12-24MP mobile RAW depends
