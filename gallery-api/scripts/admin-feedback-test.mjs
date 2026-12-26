@@ -76,8 +76,16 @@ const insert = (id, ts, name, props) => sqlite.prepare(
 insert(1, NOW, 'stack_report', {
 	trigger: 'auto_black', category: 'black', verdict: 'near_black',
 	message: 'all black', email: 'someone@example.com',
-	image_path: STORED, image_state: 'sent',
+	image_path: STORED, image_state: 'sent', image_bytes: 1_200_000,
 	filename: 'IMG_4289', file_type: 'ser', reader: 'debayer', stack_job_id: 'job12345',
+});
+// Ticked the box, and the upload still did not arrive. Without image_error
+// this row is indistinguishable from the declined one below, which is how the
+// first attachment losses went unnoticed.
+insert(4, NOW - 500, 'stack_report', {
+	trigger: 'manual', category: 'other', message: 'broken',
+	image_state: 'failed', image_error: 'http_400: image too large', image_bytes: 24_000_000,
+	file_type: 'images', reader: 'image', stack_job_id: 'job12346',
 });
 insert(2, NOW - 1000, 'stack_rating', {
 	rating: 4, comment: 'nice', image_state: 'declined',
@@ -91,7 +99,7 @@ console.log('\nthe feedback feed');
 	const res = await get(`/stack-feedback?site_id=eise-prod&from=0&to=${NOW + 1000}`);
 	check('responds', res.status === 200, String(res.status));
 	const items = (await res.json()).items || [];
-	check('returns ratings AND reports in one feed', items.length === 2, `${items.length}`);
+	check('returns ratings AND reports in one feed', items.length === 3, `${items.length}`);
 	check('and nothing else', !items.some(i => i.kind === 'stack_black'));
 	check('newest first', items[0]?.kind === 'stack_report');
 
@@ -107,6 +115,17 @@ console.log('\nthe feedback feed');
 	check('and the filename, the only handle on a batch result', report?.filename === 'IMG_4289');
 	check('the job id is there to link to', report?.stack_job_id === 'job12345');
 	check('a declined attachment reads as declined', rating?.image_state === 'declined');
+
+	// The three attachment outcomes must stay distinguishable in the feed, not
+	// just in the database: 'sent' with a path, 'declined' with nothing, and
+	// 'failed' WITH A REASON. A failed row that arrives without image_error is
+	// the bug this pair of columns exists to prevent.
+	const lost = items.find(i => i.image_state === 'failed');
+	check('a lost attachment is in the feed', !!lost);
+	check('and says why', lost?.image_error === 'http_400: image too large', String(lost?.image_error));
+	check('and how big it was', Number(lost?.image_bytes) === 24_000_000, String(lost?.image_bytes));
+	check('a sent attachment carries its size too', Number(report?.image_bytes) === 1_200_000, String(report?.image_bytes));
+	check('a declined one carries neither', rating?.image_error == null && rating?.image_bytes == null);
 	check('the rating keeps its stars', Number(rating?.rating) === 4);
 }
 

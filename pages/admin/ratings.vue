@@ -86,6 +86,14 @@
 							<td class="col-input">
 								{{ [row.file_type, row.reader].filter(Boolean).join(' / ') }}
 								<div v-if="row.filename" class="sub">{{ row.filename }}</div>
+								<!-- They ticked the box and the upload still did not
+								     arrive. Without the reason this row looks the same
+								     as one that declined to attach, which is how the
+								     first few losses went unnoticed. Full text on
+								     hover; the cell shows as much as it can. -->
+								<div v-if="row.image_state === 'failed'" class="sub" :title="row.image_error || ''">
+									attachment lost{{ row.image_error ? `: ${row.image_error}` : '' }}{{ row.image_bytes ? ` (${formatBytes(row.image_bytes)})` : '' }}
+								</div>
 							</td>
 							<td>
 								<!-- Opens the job on the Stack jobs tab, already selected. -->
@@ -268,6 +276,10 @@ async function fetchFeedback() {
 // when both are submitted from the same form session.
 const rowKey = (r) => `${r.ts}-${r.kind}-${r.stack_job_id || r.filename || ''}`;
 const isOpen = (r) => openRows.value.has(rowKey(r));
+// Sizes exist to be read against the server's 20MB cap, so bytes are the one
+// unit that does not help.
+const formatBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
+
 const imageState = (r) => images[r.image_path]?.state || 'loading';
 
 function toggle(row) {

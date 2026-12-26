@@ -763,6 +763,13 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
                json_extract(props_json, '$.email')         AS email,
                json_extract(props_json, '$.image_path')    AS image_path,
                json_extract(props_json, '$.image_state')   AS image_state,
+               -- Why an attachment was lost, and how big it was. image_state
+               -- 'failed' on its own does not say whether to fix the origin
+               -- list, raise the 20MB cap, or do nothing because the network
+               -- dropped. Only present on reports that actually tried to
+               -- attach, so older rows and declined ones come back null.
+               json_extract(props_json, '$.image_error')   AS image_error,
+               json_extract(props_json, '$.image_bytes')   AS image_bytes,
                json_extract(props_json, '$.filename')      AS filename,
                json_extract(props_json, '$.file_type')     AS file_type,
                json_extract(props_json, '$.reader')        AS reader,
