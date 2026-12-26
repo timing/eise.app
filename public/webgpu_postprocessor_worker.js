@@ -566,6 +566,508 @@ async function deconvolve(observedData, width, height, sigma, iterations, reques
     }
 }
 
+/**
+ * A-trous wavelet band sharpening, WGSL.
+ *
+ * Port of wasm/wavelet.c. The CPU version splits the image into three channels
+ * and hands each to its own worker, each carrying a full WASM instance; this
+ * does all three at once in a vec4 and keeps alpha out of the maths entirely.
+ *
+ * Every entry point shares ONE explicit bind group layout. With `layout: 'auto'`
+ * each pipeline would only get the bindings its entry point statically uses and
+ * the shared bind group would be rejected, the same trap the deconvolution
+ * shaders document.
+ *
+ * `cur`, `low` and `tmp` ping-pong per level; `acc` carries the running sum and
+ * holds the original alpha in .w so the final pass can restore it.
+ */
+const WAVELET_WG = 256;      // 1D passes, and the reduction tree width
+const WAVELET_TILE = 16;     // 2D image passes
+const WAVELET_LEVELS = 5;
+
+const waveletBandsShader = `
+struct Params {
+	width: u32,
+	height: u32,
+	sc: u32,             // 1 << level, the a-trous hole size
+	nWorkgroups: u32,    // live workgroup count for the reduction passes
+	gain: f32,
+	floorMul: f32,       // 0 means no threshold, and the sigma pass is skipped
+	minCount: f32,       // below this many on-object pixels, fall back to all
+	_pad: f32,
+}
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read_write> cur: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> low: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> tmp: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> acc: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> mask: array<u32>;
+@group(0) @binding(6) var<storage, read_write> partials: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read_write> stats: array<vec4<f32>>;
+// Only bound to a real full-size buffer in luminance-only mode.
+@group(0) @binding(8) var<storage, read_write> orig: array<vec4<f32>>;
+
+const LUMA = vec3<f32>(0.299, 0.587, 0.114);   // Rec. 601, same as the CPU path
+
+var<workgroup> redA: array<vec4<f32>, ${WAVELET_WG}>;
+var<workgroup> redB: array<vec4<f32>, ${WAVELET_WG}>;
+var<workgroup> redC: array<vec4<f32>, ${WAVELET_WG}>;
+
+fn pixelCount() -> u32 { return P.width * P.height; }
+
+// ---------------------------------------------------------------- hat pass
+//
+// Mirrors the three branches of hat_transform() in wasm/wavelet.c exactly:
+// reflect about 0 near the low edge, about size-1 near the high edge, plain
+// neighbours in the middle. The weights are 2/1/1 so the 0.25 normalises, and
+// running it horizontally then vertically gives the 2D B3-spline low pass.
+// Indices are clamped as well as reflected: the C can read out of bounds on an
+// image narrower than twice the hole size, which no real frame is, but a GPU
+// read has to be in range regardless.
+
+@compute @workgroup_size(${WAVELET_TILE}, ${WAVELET_TILE})
+fn hatH(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let w = i32(P.width);
+	let h = i32(P.height);
+	let x = i32(gid.x);
+	let y = i32(gid.y);
+	if (x >= w || y >= h) { return; }
+
+	let sc = i32(P.sc);
+	let row = y * w;
+	var a: i32;
+	var b: i32;
+	if (x < sc) {
+		a = sc - x;
+		b = x + sc;
+	} else if (x + sc < w) {
+		a = x - sc;
+		b = x + sc;
+	} else {
+		a = x - sc;
+		b = 2 * w - 2 - (x + sc);
+	}
+	a = clamp(a, 0, w - 1);
+	b = clamp(b, 0, w - 1);
+
+	tmp[row + x] = (2.0 * cur[row + x] + cur[row + a] + cur[row + b]) * 0.25;
+}
+
+@compute @workgroup_size(${WAVELET_TILE}, ${WAVELET_TILE})
+fn hatV(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let w = i32(P.width);
+	let h = i32(P.height);
+	let x = i32(gid.x);
+	let y = i32(gid.y);
+	if (x >= w || y >= h) { return; }
+
+	let sc = i32(P.sc);
+	var a: i32;
+	var b: i32;
+	if (y < sc) {
+		a = sc - y;
+		b = y + sc;
+	} else if (y + sc < h) {
+		a = y - sc;
+		b = y + sc;
+	} else {
+		a = y - sc;
+		b = 2 * h - 2 - (y + sc);
+	}
+	a = clamp(a, 0, h - 1);
+	b = clamp(b, 0, h - 1);
+
+	low[y * w + x] = (2.0 * tmp[y * w + x] + tmp[a * w + x] + tmp[b * w + x]) * 0.25;
+}
+
+// ------------------------------------------------------------------- setup
+
+// Luminance-only: stash the original, then run the whole cascade on a grey
+// image. Sharpening only luma keeps colour noise out of the result.
+@compute @workgroup_size(${WAVELET_WG})
+fn toLuma(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+	let v = cur[i];
+	orig[i] = v;
+	let l = dot(v.xyz, LUMA);
+	cur[i] = vec4<f32>(l, l, l, v.w);
+}
+
+// Add back the luminance delta rather than the ratio, so colour ratios survive
+// and a black pixel cannot blow up. Matches applyLuminanceToRgb16 in
+// public/wavelet_worker.js, clamp included.
+@compute @workgroup_size(${WAVELET_WG})
+fn fromLuma(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+	let o = orig[i];
+	let delta = acc[i].x - dot(o.xyz, LUMA);
+	acc[i] = vec4<f32>(clamp(o.xyz + vec3<f32>(delta), vec3<f32>(0.0), vec3<f32>(1.0)), o.w);
+}
+
+@compute @workgroup_size(${WAVELET_WG})
+fn initAcc(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+	// Alpha rides along in .w untouched; the band maths never sees it.
+	acc[i] = vec4<f32>(0.0, 0.0, 0.0, cur[i].w);
+}
+
+// Per-channel maximum of the source, used to decide what counts as "on the
+// object". Two stages: a partial per workgroup, then one workgroup folds them.
+@compute @workgroup_size(${WAVELET_WG})
+fn maxReduce(@builtin(global_invocation_id) gid: vec3<u32>,
+             @builtin(local_invocation_id) lid: vec3<u32>,
+             @builtin(workgroup_id) wid: vec3<u32>) {
+	let n = pixelCount();
+	let stride = ${WAVELET_WG}u * P.nWorkgroups;
+	var m = vec4<f32>(0.0);
+	var i = gid.x;
+	loop {
+		if (i >= n) { break; }
+		m = max(m, cur[i]);
+		i = i + stride;
+	}
+	redA[lid.x] = m;
+	workgroupBarrier();
+
+	var step = ${WAVELET_WG}u / 2u;
+	loop {
+		if (step == 0u) { break; }
+		if (lid.x < step) { redA[lid.x] = max(redA[lid.x], redA[lid.x + step]); }
+		workgroupBarrier();
+		step = step / 2u;
+	}
+	if (lid.x == 0u) { partials[wid.x] = redA[0]; }
+}
+
+@compute @workgroup_size(${WAVELET_WG})
+fn maxFinal(@builtin(local_invocation_id) lid: vec3<u32>) {
+	var m = vec4<f32>(0.0);
+	var i = lid.x;
+	loop {
+		if (i >= P.nWorkgroups) { break; }
+		m = max(m, partials[i]);
+		i = i + ${WAVELET_WG}u;
+	}
+	redA[lid.x] = m;
+	workgroupBarrier();
+
+	var step = ${WAVELET_WG}u / 2u;
+	loop {
+		if (step == 0u) { break; }
+		if (lid.x < step) { redA[lid.x] = max(redA[lid.x], redA[lid.x + step]); }
+		workgroupBarrier();
+		step = step / 2u;
+	}
+	if (lid.x == 0u) { stats[0] = redA[0]; }
+}
+
+@compute @workgroup_size(${WAVELET_WG})
+fn buildMask(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+	let cut = stats[0] * 0.12;
+	let v = cur[i];
+	var m = 0u;
+	if (v.x > cut.x) { m = m | 1u; }
+	if (v.y > cut.y) { m = m | 2u; }
+	if (v.z > cut.z) { m = m | 4u; }
+	mask[i] = m;
+}
+
+// ------------------------------------------------------- band sigma + shrink
+//
+// Sums d^2 twice: once over the masked pixels and once over everything. The
+// unmasked total is the fallback for a frame where the mask caught almost
+// nothing, which is the same guard the C version applies.
+
+@compute @workgroup_size(${WAVELET_WG})
+fn sigmaReduce(@builtin(global_invocation_id) gid: vec3<u32>,
+               @builtin(local_invocation_id) lid: vec3<u32>,
+               @builtin(workgroup_id) wid: vec3<u32>) {
+	let n = pixelCount();
+	let stride = ${WAVELET_WG}u * P.nWorkgroups;
+	var sMask = vec4<f32>(0.0);
+	var count = vec4<f32>(0.0);
+	var sAll = vec4<f32>(0.0);
+	var i = gid.x;
+	loop {
+		if (i >= n) { break; }
+		let d = cur[i] - low[i];
+		let sq = d * d;
+		sAll = sAll + sq;
+		let m = mask[i];
+		if ((m & 1u) != 0u) { sMask.x = sMask.x + sq.x; count.x = count.x + 1.0; }
+		if ((m & 2u) != 0u) { sMask.y = sMask.y + sq.y; count.y = count.y + 1.0; }
+		if ((m & 4u) != 0u) { sMask.z = sMask.z + sq.z; count.z = count.z + 1.0; }
+		i = i + stride;
+	}
+	redA[lid.x] = sMask;
+	redB[lid.x] = count;
+	redC[lid.x] = sAll;
+	workgroupBarrier();
+
+	var step = ${WAVELET_WG}u / 2u;
+	loop {
+		if (step == 0u) { break; }
+		if (lid.x < step) {
+			redA[lid.x] = redA[lid.x] + redA[lid.x + step];
+			redB[lid.x] = redB[lid.x] + redB[lid.x + step];
+			redC[lid.x] = redC[lid.x] + redC[lid.x + step];
+		}
+		workgroupBarrier();
+		step = step / 2u;
+	}
+	if (lid.x == 0u) {
+		partials[wid.x * 3u] = redA[0];
+		partials[wid.x * 3u + 1u] = redB[0];
+		partials[wid.x * 3u + 2u] = redC[0];
+	}
+}
+
+@compute @workgroup_size(${WAVELET_WG})
+fn sigmaFinal(@builtin(local_invocation_id) lid: vec3<u32>) {
+	var sMask = vec4<f32>(0.0);
+	var count = vec4<f32>(0.0);
+	var sAll = vec4<f32>(0.0);
+	var i = lid.x;
+	loop {
+		if (i >= P.nWorkgroups) { break; }
+		sMask = sMask + partials[i * 3u];
+		count = count + partials[i * 3u + 1u];
+		sAll = sAll + partials[i * 3u + 2u];
+		i = i + ${WAVELET_WG}u;
+	}
+	redA[lid.x] = sMask;
+	redB[lid.x] = count;
+	redC[lid.x] = sAll;
+	workgroupBarrier();
+
+	var step = ${WAVELET_WG}u / 2u;
+	loop {
+		if (step == 0u) { break; }
+		if (lid.x < step) {
+			redA[lid.x] = redA[lid.x] + redA[lid.x + step];
+			redB[lid.x] = redB[lid.x] + redB[lid.x + step];
+			redC[lid.x] = redC[lid.x] + redC[lid.x + step];
+		}
+		workgroupBarrier();
+		step = step / 2u;
+	}
+	if (lid.x == 0u) {
+		let n = f32(pixelCount());
+		let c = redB[0];
+		var sigma = vec4<f32>(0.0);
+		// Per channel: use the on-object sum when the mask found enough
+		// pixels, otherwise measure the whole frame.
+		sigma.x = select(sqrt(redC[0].x / n), sqrt(redA[0].x / max(c.x, 1.0)), c.x >= P.minCount);
+		sigma.y = select(sqrt(redC[0].y / n), sqrt(redA[0].y / max(c.y, 1.0)), c.y >= P.minCount);
+		sigma.z = select(sqrt(redC[0].z / n), sqrt(redA[0].z / max(c.z, 1.0)), c.z >= P.minCount);
+		stats[1] = sigma;
+	}
+}
+
+fn softShrink(v: f32, t: f32) -> f32 {
+	if (v > t) { return v - t; }
+	if (v < -t) { return v + t; }
+	return 0.0;
+}
+
+@compute @workgroup_size(${WAVELET_WG})
+fn shrinkAccum(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+
+	let d = cur[i] - low[i];
+	var v = d;
+	if (P.floorMul > 0.0) {
+		let t = stats[1] * P.floorMul;
+		v = vec4<f32>(softShrink(d.x, t.x), softShrink(d.y, t.y), softShrink(d.z, t.z), 0.0);
+	}
+
+	let a = acc[i];
+	acc[i] = vec4<f32>(a.xyz + P.gain * v.xyz, a.w);
+	// This level's low pass becomes the next level's input.
+	cur[i] = low[i];
+}
+
+// The residual left after five levels carries the image's overall brightness,
+// so it always enters at gain 1. All gains at 1 with no floor therefore
+// reconstructs the input exactly, which is the identity the whole design rests
+// on and what the regression test asserts.
+@compute @workgroup_size(${WAVELET_WG})
+fn finish(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let i = gid.x;
+	if (i >= pixelCount()) { return; }
+	let a = acc[i];
+	acc[i] = vec4<f32>(a.xyz + cur[i].xyz, a.w);
+}
+`;
+
+let waveletPipelines = null;
+
+function getWaveletPipelines() {
+    if (waveletPipelines) return waveletPipelines;
+
+    const module = device.createShaderModule({ code: waveletBandsShader });
+
+    // One explicit layout shared by every entry point. See the note at the top
+    // of the shader for why 'auto' cannot work here.
+    const entries = [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }];
+    for (let b = 1; b <= 8; b++) {
+        entries.push({ binding: b, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } });
+    }
+    const bindGroupLayout = device.createBindGroupLayout({ entries });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+    const make = (entryPoint) => device.createComputePipeline({ layout, compute: { module, entryPoint } });
+
+    waveletPipelines = {
+        bindGroupLayout,
+        hatH: make('hatH'),
+        hatV: make('hatV'),
+        initAcc: make('initAcc'),
+        toLuma: make('toLuma'),
+        fromLuma: make('fromLuma'),
+        maxReduce: make('maxReduce'),
+        maxFinal: make('maxFinal'),
+        buildMask: make('buildMask'),
+        sigmaReduce: make('sigmaReduce'),
+        sigmaFinal: make('sigmaFinal'),
+        shrinkAccum: make('shrinkAccum'),
+        finish: make('finish'),
+    };
+    return waveletPipelines;
+}
+
+/**
+ * Five-band a-trous sharpening on an RGBA float32 image.
+ *
+ * @param {Float32Array} inputData RGBA, length width*height*4, values 0..1
+ * @param {number[]} gains  five multipliers, 1.0 leaves a band untouched
+ * @param {number[]} floors five soft thresholds in multiples of band sigma
+ * @param {boolean} luminanceOnly sharpen luma only, leaving colour alone
+ */
+async function waveletBands(inputData, width, height, gains, floors, luminanceOnly) {
+    if (!initialized && !await initGpu()) {
+        throw new Error('WebGPU not available');
+    }
+
+    const n = width * height;
+    const pixelBytes = n * 4 * 4;
+    const limit = device.limits.maxStorageBufferBindingSize;
+    if (pixelBytes > limit) {
+        throw new Error(
+            `Image too large for GPU wavelets: needs ${(pixelBytes / 1048576).toFixed(0)}MB ` +
+            `per buffer, device allows ${(limit / 1048576).toFixed(0)}MB`
+        );
+    }
+
+    const wgLinear = Math.ceil(n / WAVELET_WG);
+    if (wgLinear > 65535) {
+        throw new Error('Image too large for GPU wavelets: exceeds the workgroup dispatch limit');
+    }
+
+    const P = getWaveletPipelines();
+    const storage = (size) => device.createBuffer({
+        size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+    });
+
+    // cur/low/tmp ping-pong through the cascade, acc carries the running sum.
+    const cur = storage(pixelBytes);
+    const low = storage(pixelBytes);
+    const tmp = storage(pixelBytes);
+    const acc = storage(pixelBytes);
+    const mask = storage(n * 4);
+    // Full size only when it is actually used; the binding still has to exist
+    // for the shared layout, so RGB mode gets a stub.
+    const orig = storage(luminanceOnly ? pixelBytes : 16);
+
+    const nWg = Math.min(256, Math.max(1, wgLinear));
+    const partials = storage(nWg * 3 * 16);
+    const stats = storage(2 * 16);
+    const params = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const readback = device.createBuffer({ size: pixelBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+
+    try {
+        device.queue.writeBuffer(cur, 0, inputData);
+
+        const bindGroup = device.createBindGroup({
+            layout: P.bindGroupLayout,
+            entries: [cur, low, tmp, acc, mask, partials, stats, orig].reduce(
+                (acc2, buffer, i) => (acc2.push({ binding: i + 1, resource: { buffer } }), acc2),
+                [{ binding: 0, resource: { buffer: params } }]
+            ),
+        });
+
+        const paramBytes = new ArrayBuffer(32);
+        const paramU32 = new Uint32Array(paramBytes, 0, 4);
+        const paramF32 = new Float32Array(paramBytes, 16, 4);
+        const writeParams = (sc, gain, floorMul) => {
+            paramU32.set([width, height, sc, nWg]);
+            // The C version falls back to measuring the whole frame when the
+            // on-object mask caught almost nothing; same threshold here.
+            paramF32.set([gain, floorMul, Math.max(1, n / 20), 0]);
+            device.queue.writeBuffer(params, 0, paramBytes);
+        };
+
+        const tilesX = Math.ceil(width / WAVELET_TILE);
+        const tilesY = Math.ceil(height / WAVELET_TILE);
+        const pass = (enc, pipeline, x, y = 1) => {
+            const p = enc.beginComputePass();
+            p.setPipeline(pipeline);
+            p.setBindGroup(0, bindGroup);
+            p.dispatchWorkgroups(x, y);
+            p.end();
+        };
+
+        // Setup: per-channel max, then the on-object mask, then seed the
+        // accumulator with the original alpha.
+        writeParams(1, 1, 0);
+        let enc = device.createCommandEncoder();
+        if (luminanceOnly) pass(enc, P.toLuma, wgLinear);
+        pass(enc, P.maxReduce, nWg);
+        pass(enc, P.maxFinal, 1);
+        pass(enc, P.buildMask, wgLinear);
+        pass(enc, P.initAcc, wgLinear);
+        device.queue.submit([enc.finish()]);
+
+        // One submission per level. Params change between levels, and queue
+        // writes are ordered against submissions, so this needs no awaiting.
+        for (let lev = 0; lev < WAVELET_LEVELS; lev++) {
+            const floorMul = floors[lev] > 0 ? floors[lev] : 0;
+            writeParams(1 << lev, gains[lev], floorMul);
+
+            enc = device.createCommandEncoder();
+            pass(enc, P.hatH, tilesX, tilesY);
+            pass(enc, P.hatV, tilesX, tilesY);
+            if (floorMul > 0) {
+                pass(enc, P.sigmaReduce, nWg);
+                pass(enc, P.sigmaFinal, 1);
+            }
+            pass(enc, P.shrinkAccum, wgLinear);
+            device.queue.submit([enc.finish()]);
+        }
+
+        enc = device.createCommandEncoder();
+        pass(enc, P.finish, wgLinear);
+        if (luminanceOnly) pass(enc, P.fromLuma, wgLinear);
+        enc.copyBufferToBuffer(acc, 0, readback, 0, pixelBytes);
+        device.queue.submit([enc.finish()]);
+
+        await readback.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(readback.getMappedRange().slice(0));
+        readback.unmap();
+        return out;
+    } finally {
+        for (const b of [cur, low, tmp, acc, mask, orig, partials, stats, params, readback]) {
+            try { b.destroy(); } catch {}
+        }
+    }
+}
+
 self.addEventListener('message', async (e) => {
     const { type, requestId } = e.data;
 
@@ -591,6 +1093,22 @@ self.addEventListener('message', async (e) => {
         return;
     }
 
+    if (type === 'wavelet-bands') {
+        try {
+            const result = await waveletBands(
+                e.data.inputData,
+                e.data.width,
+                e.data.height,
+                e.data.gains,
+                e.data.floors,
+                e.data.luminanceOnly
+            );
+            self.postMessage({ type: 'wavelet-result', requestId, result }, [result.buffer]);
+        } catch (err) {
+            self.postMessage({ type: 'wavelet-error', requestId, error: err.message });
+        }
+        return;
+    }
     if (type === 'deconvolve') {
         try {
             const result = await deconvolve(

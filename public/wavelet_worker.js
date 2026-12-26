@@ -27,11 +27,14 @@ function initializeSubWorkers() {
 	for (let i = 0; i < 3; i++) {
 		workers[i] = new Worker('/sharpen_per_channel_worker.js' + cacheBust, {type: 'module'});
 		workers[i].addEventListener('message', handleWorkerResponse(i));
+		workers[i].addEventListener('error', (err) => {
+			self.postMessage({ error: `Channel worker ${i} failed: ${err.message || 'unknown'}`, taskId: globalTaskId });
+		});
 	}
 }
 
 self.addEventListener('message', async (e) => {
-	const { imageData, width, height, amount, radius, taskId, is16bit, luminanceOnly } = e.data;
+	const { imageData, width, height, gains, floors, taskId, is16bit, luminanceOnly } = e.data;
 
 	globalWidth = width;
 	globalHeight = height;
@@ -54,7 +57,7 @@ self.addEventListener('message', async (e) => {
 				: extractLuminance(imageData);
 
 			// Send only luminance to first worker
-			workers[0].postMessage({ imageData: luminance, width, height, amount, radius, is16bit: globalIs16bit });
+			workers[0].postMessage({ imageData: luminance, width, height, gains, floors, is16bit: globalIs16bit });
 		} else {
 			// Original RGB mode: sharpen each channel independently
 			globalOriginalData = null;
@@ -65,7 +68,7 @@ self.addEventListener('message', async (e) => {
 				: extractChannelData(imageData);
 
 			channelData.forEach((channel, index) => {
-				workers[index].postMessage({ imageData: channel, width, height, amount, radius, is16bit: globalIs16bit });
+				workers[index].postMessage({ imageData: channel, width, height, gains, floors, is16bit: globalIs16bit });
 			});
 		}
 	} catch (err) {
@@ -75,6 +78,17 @@ self.addEventListener('message', async (e) => {
 
 function handleWorkerResponse(index) {
 	return (e) => {
+		// A channel that failed still has to be reported. Swallowing it leaves
+		// pendingResults permanently short of zero, so this worker never posts
+		// and the caller waits forever with the spinner up.
+		if (e.data && e.data.error) {
+			self.postMessage({ error: e.data.error, taskId: globalTaskId });
+			pendingResults = globalLuminanceOnly ? 1 : 3;
+			channelDataResults[0] = channelDataResults[1] = channelDataResults[2] = null;
+			globalOriginalData = null;
+			return;
+		}
+
 		channelDataResults[index] = e.data;
 		pendingResults--;
 

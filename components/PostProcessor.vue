@@ -63,7 +63,13 @@
 			</div>
 
 			<div class="panel-section sharpening-frame">
-				<h4 class="panel-label">Sharpening <span class="info-icon" @click="showSharpeningInfo = !showSharpeningInfo">ⓘ</span></h4>
+				<div class="sharpen-head">
+					<h4 class="panel-label">Sharpening <span class="info-icon" @click="showSharpeningInfo = !showSharpeningInfo">ⓘ</span></h4>
+					<label class="panel-check sharpen-advanced">
+						<input type="checkbox" v-model="advancedSharpen" @change="applyProcessing" />
+						<span>Advanced</span>
+					</label>
+				</div>
 				<div v-if="showSharpeningInfo" class="info-text sharpening-info">
 					<template v-if="sharpeningMethod === 'deconv'">
 						Richardson-Lucy deconvolution undoes the blur the atmosphere and the optics added, instead of boosting edges the way wavelets and unsharp mask do. Set the PSF size to roughly the blur radius in your image, and keep iterations low: too many will ring around bright edges and amplify noise.
@@ -72,7 +78,7 @@
 						Luminance-only sharpening reduces color noise but may slightly desaturate the image. Increase saturation/vibrance to compensate.
 					</template>
 				</div>
-				<div class="seg-group sharpening-tabs">
+				<div class="seg-group sharpening-tabs" v-if="!advancedSharpen">
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'wavelets' }" @click="setSharpeningMethod('wavelets')">Wavelets</button>
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'usm' }" @click="setSharpeningMethod('usm')">Unsharp Mask</button>
 					<button v-if="deconvSupported" class="seg-btn" :class="{ active: sharpeningMethod === 'deconv' }" @click="setSharpeningMethod('deconv')">Deconv</button>
@@ -83,12 +89,13 @@
 
 				<!-- Deconvolution has no luminance-only mode: it solves each
 				     channel against its own PSF, which is the point of it. -->
-				<label v-if="sharpeningMethod === 'wavelets' || sharpeningMethod === 'usm'" class="panel-check luminance-only-option">
+				<label v-if="!advancedSharpen && (sharpeningMethod === 'wavelets' || sharpeningMethod === 'usm')" class="panel-check luminance-only-option">
 					<input type="checkbox" v-model="sharpenLuminanceOnly" @change="applyProcessing" />
 					<span>Luminance only <span class="check-hint">(reduces color noise)</span></span>
 				</label>
 
-				<div class="slider-row sharpening-content" v-if="sharpeningMethod === 'deconv'">
+				<h5 class="band-head" v-if="advancedSharpen && deconvSupported">Deconvolution</h5>
+				<div class="slider-row sharpening-content" v-if="advancedSharpen ? deconvSupported : sharpeningMethod === 'deconv'">
 					<label for="deconv-radius">PSF size</label>
 					<input id="deconv-radius" type="range" min="0" max="8" step="0.1" v-model="deconvRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ deconvRadius > 0 ? deconvRadius : 'Off' }}</span>
@@ -97,7 +104,7 @@
 					<span class="panel-value">{{ deconvIterations }}</span>
 				</div>
 
-				<div class="slider-row sharpening-content" v-if="sharpeningMethod === 'usm'">
+				<div class="slider-row sharpening-content" v-if="!advancedSharpen && sharpeningMethod === 'usm'">
 					<label for="usm-radius">Radius</label>
 					<input id="usm-radius" type="range" min="0.5" max="10" step="0.1" v-model="usmRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ usmRadius }}</span>
@@ -109,7 +116,7 @@
 					<span class="panel-value">{{ usmThreshold }}</span>
 				</div>
 
-				<div class="slider-row sharpening-content" v-if="sharpeningMethod === 'wavelets'">
+				<div class="slider-row sharpening-content" v-if="!advancedSharpen && sharpeningMethod === 'wavelets'">
 					<label for="wav-radius">Radius</label>
 					<input id="wav-radius" type="range" min="0" max="5" step="0.1" v-model="waveletsRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ waveletsRadius }}</span>
@@ -120,6 +127,49 @@
 					<input id="wav-denoise" type="range" min="0" max="50" step="1" v-model="postNoiseReduction" @input="applyProcessing"/>
 					<span class="panel-value">{{ postNoiseReduction > 0 ? postNoiseReduction : 'Off' }}</span>
 				</div>
+
+				<template v-if="advancedSharpen">
+					<div class="band-head-row">
+						<h5 class="band-head">Band sharpening</h5>
+						<button type="button" class="band-reset" @click="resetBands">Reset</button>
+					</div>
+
+					<label class="panel-check luminance-only-option band-lum">
+						<input type="checkbox" v-model="sharpenLuminanceOnly" @change="applyProcessing" />
+						<span>Luminance only <span class="check-hint">(reduces color noise)</span></span>
+					</label>
+
+					<div class="band-row">
+						<div class="band-axis">
+							<span class="band-axis-title">gain</span>
+							<div class="band-axis-scale">
+								<span v-for="t in gainTicks" :key="t.g" class="band-tick"
+									:class="{ unity: t.g === 1 }" :style="{ top: t.top }">{{ t.label }}</span>
+							</div>
+						</div>
+						<div v-for="(g, k) in waveletGains" :key="k" class="band-col"
+							:class="{ selected: selectedBand === k }" @click="selectedBand = k">
+							<input class="band-fader" type="range" min="0" max="1000" step="1"
+								:value="gainToTravel(g)"
+								@input="setBandGain(k, $event.target.value)"
+								:aria-label="`Band ${k} gain, ${BAND_SCALES[k]} pixel detail`" />
+							<span class="band-val" :class="{ neutral: g === 1 }">{{ formatGain(g) }}</span>
+							<span class="band-px" :class="{ floored: waveletFloors[k] > 0 }">{{ BAND_SCALES[k] }}</span>
+						</div>
+					</div>
+
+					<div class="slider-row band-floor-row">
+						<label for="band-floor">Noise floor</label>
+						<input id="band-floor" type="range" min="0" max="3" step="0.1"
+							:value="waveletFloors[selectedBand]"
+							@input="setBandFloor($event.target.value)" />
+						<span class="panel-value">{{ waveletFloors[selectedBand] > 0 ? waveletFloors[selectedBand].toFixed(1) + 'σ' : 'Off' }}</span>
+					</div>
+					<p class="band-hint">
+						Band {{ selectedBand }}, {{ BAND_SCALES[selectedBand] }} px. Detail smaller than the
+						floor is removed before the gain, so a band can be boosted without its grain.
+					</p>
+				</template>
 			</div>
 
 			<div class="panel-section">
@@ -543,6 +593,7 @@
 import { ref, onMounted, watch, defineProps, reactive, onUnmounted, computed, nextTick, inject, useSlots } from 'vue';
 import debounce from 'lodash/debounce';
 import { adjustGain, adjustGainMultiply, cvMatToImageData } from '@/utils/sobel.js'
+import { waveletBandsGPU } from '@/utils/waveletGPU.js';
 import { deconvolveGPU, isDeconvGPUAvailable } from '@/utils/deconvGPU.js'
 import { Image16 } from '@/utils/Image16.js'
 import { estimateOversampling } from '@/utils/estimateOversampling.js'
@@ -1140,7 +1191,7 @@ const POST_DEFAULTS = {
 	usmRadius: 1.5, usmAmount: 1, usmThreshold: 0,
 	bilateralFraction: 0.5, bilateralRange: 50,
 	postNoiseReduction: 0, blueDown: 0,
-	sharpeningMethod: 'wavelets', sharpenLuminanceOnly: false,
+	sharpeningMethod: 'wavelets', sharpenLuminanceOnly: false, advancedSharpen: false,
 	rotation: 0, edgeMaskEnabled: false,
 };
 
@@ -1180,6 +1231,7 @@ function collectPostSettings() {
 		bilateralFraction: bilateralFraction.value, bilateralRange: bilateralRange.value,
 		postNoiseReduction: postNoiseReduction.value, blueDown: blueDown.value,
 		sharpeningMethod: sharpeningMethod.value, sharpenLuminanceOnly: sharpenLuminanceOnly.value,
+		advancedSharpen: advancedSharpen.value,
 		rotation: rotation.value, edgeMaskEnabled: edgeMaskEnabled.value,
 	};
 
@@ -1187,6 +1239,18 @@ function collectPostSettings() {
 	for (const [key, raw] of Object.entries(current)) {
 		const value = normalizeSetting(raw, POST_DEFAULTS[key]);
 		if (value !== POST_DEFAULTS[key]) settings[key] = roundSetting(value);
+	}
+
+	// The band gains are an array, so they cannot go through the
+	// compare-against-default loop above. Recorded only when they actually did
+	// something, and the method name is overridden because 'wavelets' would
+	// misdescribe a run that also deconvolved.
+	if (advancedSharpen.value && bandsAreActive.value) {
+		settings.sharpeningMethod = 'bands';
+		settings.waveletBands = waveletGains.value.map(roundSetting);
+		if (waveletFloors.value.some(t => t > 0)) {
+			settings.waveletFloor = waveletFloors.value.map(roundSetting);
+		}
 	}
 
 	// Geometry is not slider state, so it is recorded as what was done rather
@@ -1421,6 +1485,81 @@ const autoStretchAmount = ref(100);
 const preNoiseReduction = ref(0);
 const waveletsRadius = ref(0);
 const waveletsAmount = ref(0);
+
+// Advanced sharpening: five independent band gains plus a per-band noise floor,
+// with deconvolution running as a stage before them rather than as a third
+// mutually exclusive method. See WAVELET_BANDS_PLAN.md.
+const BAND_SCALES = ['1-2', '2-4', '4-8', '8-16', '16-32'];
+const BAND_COUNT = 5;
+const GAIN_MAX = 51;      // matches what the legacy Amount slider could reach
+// Share of the travel given to gains below 1.0. Suppressing a scale is a real
+// capability (band 4 at 0 flattens large-scale tonal variation, band 0 at 0 is
+// a blur) but it is niche now that the noise floor handles grain properly, so
+// it gets a small corner of the throw rather than a third of it. Set to 0 to
+// forbid suppression entirely and pin the minimum at 1.0.
+const GAIN_DETENT = 0.15;
+const advancedSharpen = ref(false);
+const waveletGains = ref([1, 1, 1, 1, 1]);
+const waveletFloors = ref([0, 0, 0, 0, 0]);
+const selectedBand = ref(2);
+
+// The old Amount/Radius pair describes a Gaussian bump over the level index, so
+// it is one of the curves the band control can take. Used for the non-advanced
+// path and for converting saved settings.
+function bumpGains(amount, radius) {
+	const out = [];
+	for (let k = 0; k < BAND_COUNT; k++) {
+		const d = k - radius;
+		out.push(amount * Math.exp(-(d * d) / 1.5) + 1);
+	}
+	return out;
+}
+
+// Travel is squared above the detent so the useful 1 to 6 region sits in the
+// middle of the throw instead of squashed against the bottom.
+function travelToGain(f) {
+	if (f <= GAIN_DETENT) return f / GAIN_DETENT;
+	const t = (f - GAIN_DETENT) / (1 - GAIN_DETENT);
+	return 1 + t * t * (GAIN_MAX - 1);
+}
+function gainToTravel(g) {
+	const f = g <= 1 ? g * GAIN_DETENT : GAIN_DETENT + Math.sqrt((g - 1) / (GAIN_MAX - 1)) * (1 - GAIN_DETENT);
+	return Math.round(f * 1000);
+}
+function quantiseGain(g) {
+	return g < 10 ? Math.round(g * 10) / 10 : Math.round(g * 2) / 2;
+}
+function formatGain(g) {
+	return g.toFixed(1) + '\u00d7';
+}
+const GAIN_SCALE_PX = 150;
+const GAIN_THUMB_PX = 14;
+const gainTicks = computed(() => [51, 20, 5, 1, 0].map(g => ({
+	g,
+	label: g === 1 ? '1\u00d7' : String(g),
+	top: (GAIN_THUMB_PX / 2 + (1 - gainToTravel(g) / 1000) * (GAIN_SCALE_PX - GAIN_THUMB_PX)) + 'px'
+})));
+
+function setBandGain(k, travel) {
+	let f = Number(travel) / 1000;
+	if (Math.abs(f - GAIN_DETENT) < 0.035) f = GAIN_DETENT;
+	waveletGains.value[k] = quantiseGain(travelToGain(f));
+	selectedBand.value = k;
+	applyProcessing();
+}
+function setBandFloor(v) {
+	waveletFloors.value[selectedBand.value] = Number(v);
+	applyProcessing();
+}
+function resetBands() {
+	waveletGains.value = [1, 1, 1, 1, 1];
+	waveletFloors.value = [0, 0, 0, 0, 0];
+	applyProcessing();
+}
+// All gains at 1.0 with no floor reconstructs the stack exactly, so there is
+// nothing to run.
+const bandsAreActive = computed(() =>
+	waveletGains.value.some(g => g !== 1) || waveletFloors.value.some(t => t > 0));
 // Gaussian PSF sigma in pixels. 0 switches deconvolution off entirely, which
 // is the default: it is a physical correction, not a taste setting, and a
 // wrong PSF rings.
@@ -1908,8 +2047,47 @@ const applyProcessingInternal = async() => {
 		workingData = applyAutoStretch16(workingData, width, height, autoStretchAmount.value / 100);
 	}
 
-	// STEP 1: Sharpening (based on selected method)
-	if (sharpeningMethod.value === 'usm' && usmAmount.value > 0) {
+	// STEP 1: Sharpening.
+	// Advanced mode runs deconvolution and the band control in series:
+	// deconvolution inverts the PSF (a restoration step, and its forward model
+	// only holds on an unsharpened frame) and the bands then decide which scales
+	// get emphasised. Outside advanced mode the three methods stay mutually
+	// exclusive exactly as before.
+	if (advancedSharpen.value) {
+		if (deconvSupported.value && deconvRadius.value > 0) {
+			try {
+				const deconvolved = await deconvolveInWorker16(
+					workingData, width, height,
+					parseFloat(deconvRadius.value),
+					parseInt(deconvIterations.value, 10)
+				);
+				if (deconvolved) workingData = deconvolved;
+			} catch (e) {
+				if (e.message === 'Deconv task superseded') {
+					isProcessing.value = false;
+					return;
+				}
+				console.warn('Deconvolution failed, continuing without it:', e.message);
+				deconvProgress.value = 0;
+			}
+		}
+		if (bandsAreActive.value) {
+			try {
+				workingData = await waveletSharpenInWorker16(
+					workingData, width, height,
+					waveletGains.value.slice(),
+					waveletFloors.value.slice(),
+					sharpenLuminanceOnly.value
+				);
+			} catch (e) {
+				if (e.message !== 'Wavelet task superseded') {
+					console.warn('Band sharpening failed:', e.message);
+				}
+				isProcessing.value = false;
+				return;
+			}
+		}
+	} else if (sharpeningMethod.value === 'usm' && usmAmount.value > 0) {
 		try {
 			workingData = await usmSharpenInWorker16(
 				workingData,
@@ -1931,12 +2109,14 @@ const applyProcessingInternal = async() => {
 				workingData,
 				width,
 				height,
-				parseFloat(waveletsAmount.value),
-				parseFloat(waveletsRadius.value),
+				bumpGains(parseFloat(waveletsAmount.value), parseFloat(waveletsRadius.value)),
+				[0, 0, 0, 0, 0],
 				sharpenLuminanceOnly.value
 			);
 		} catch (e) {
-			console.log('Wavelet sharpening rejected (newer task running)');
+			if (e.message !== 'Wavelet task superseded') {
+				console.warn('Wavelet sharpening failed:', e.message);
+			}
 			isProcessing.value = false;
 			return;
 		}
@@ -1988,7 +2168,7 @@ const applyProcessingInternal = async() => {
 	}
 
 	// STEP 3: Noise reduction (only with wavelets) - WebGL2 Gaussian blur
-	if (sharpeningMethod.value === 'wavelets' && postNoiseReduction.value >= 3) {
+	if (!advancedSharpen.value && sharpeningMethod.value === 'wavelets' && postNoiseReduction.value >= 3) {
 		const ksize = parseInt(postNoiseReduction.value, 10) | 1;
 		const blurResult = blurWithWebGL2(workingData, width, height, ksize);
 		if (blurResult) {
@@ -2101,16 +2281,55 @@ function applyConditionalGain(imageData, gain, threshold, reducedGainFactor) {
 	return new ImageData(newData, width, height);
 }
 
+// WebGPU is the primary path; the WASM worker below is the fallback for
+// browsers without it. Wavelets are the main sharpening method, so unlike
+// deconvolution this cannot simply be hidden when WebGPU is missing.
+let waveletGpuUsable = true;
+let waveletSeq = 0;
+
+async function waveletSharpenInWorker16(data, width, height, gains, floors, luminanceOnly = false) {
+	if (waveletGpuUsable) {
+		// The WASM path rejects superseded tasks by id. The GPU path has no
+		// such notion, so without this a slow older result could land after a
+		// newer one and repaint a stale image mid-drag.
+		const seq = ++waveletSeq;
+		try {
+			const out = await waveletBandsGPU(data, width, height, gains, floors, luminanceOnly);
+			if (out) {
+				if (seq !== waveletSeq) throw new Error('Wavelet task superseded');
+				return out;
+			}
+			// null means no WebGPU at all. Stop asking.
+			waveletGpuUsable = false;
+		} catch (e) {
+			if (e.message === 'Wavelet task superseded') throw e;
+			console.warn('GPU wavelets failed, falling back to WASM:', e.message);
+			waveletGpuUsable = false;
+		}
+	}
+	return waveletSharpenInWasm16(data, width, height, gains, floors, luminanceOnly);
+}
+
 // Wavelet sharpening worker wrapper
 let currentTaskId16 = 0;
 let lastReturnedTaskId16 = 0;
-function waveletSharpenInWorker16(data, width, height, amount, radius, luminanceOnly = false) {
+function waveletSharpenInWasm16(data, width, height, gains, floors, luminanceOnly = false) {
 	currentTaskId16++;
 	const workerId = currentTaskId16 % waveletWorkers.length;
 	const currentTask = currentTaskId16;
 
 	return new Promise((resolve, reject) => {
+		// Last line of defence. The spinner is driven by this promise settling,
+		// so a worker that never replies pins it on screen with no way back
+		// except changing another setting. Whatever goes wrong downstream, the
+		// UI has to recover.
+		const timer = setTimeout(() => {
+			waveletWorkers[workerId].removeEventListener('message', handleWorkerMsg);
+			reject(new Error('Wavelet worker did not respond within 30s'));
+		}, 30000);
+
 		function handleWorkerMsg(e) {
+			clearTimeout(timer);
 			waveletWorkers[workerId].removeEventListener('message', handleWorkerMsg);
 
 			if (!e.data) {
@@ -2139,7 +2358,7 @@ function waveletSharpenInWorker16(data, width, height, amount, radius, luminance
 		// Send copy to worker (no transfer to avoid data corruption issues)
 		const dataCopy = new Float32Array(data);
 		waveletWorkers[workerId].postMessage(
-			{ imageData: dataCopy, width, height, amount, radius, taskId: currentTask, is16bit: true, luminanceOnly }
+			{ imageData: dataCopy, width, height, gains: Float32Array.from(gains), floors: Float32Array.from(floors), taskId: currentTask, is16bit: true, luminanceOnly }
 		);
 	});
 }
@@ -3358,6 +3577,130 @@ canvas {
 .kebab-dropdown button:hover {
 	background: rgba(255, 255, 255, 0.07);
 	color: var(--eise-bright);
+}
+
+/* ---- Advanced band sharpening -------------------------------------- */
+
+.sharpen-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.sharpen-head .panel-label { margin: 0; }
+.sharpen-head { margin-bottom: 16px; }
+.sharpen-advanced { font-size: 13px; gap: 7px; }
+
+/* The two groups have to read as groups: deconvolution hangs off the section
+   title, band sharpening starts a new block below it. */
+.band-head-row {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin: 22px 0 10px;
+}
+.band-head {
+	margin: 0 0 10px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--eise-label);
+}
+.band-reset {
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	font-size: 12px;
+	color: var(--eise-link);
+	cursor: pointer;
+}
+.band-reset:hover { color: var(--eise-bright); }
+
+/* Five band columns plus a gain axis. The sidebar is 280px at its narrowest
+   (app.vue .pp-layout) less 44px of section padding, so a column gets about
+   41px. That is enough for a vertical range and a readout and nothing else. */
+.band-row {
+	display: grid;
+	grid-template-columns: 30px repeat(5, minmax(0, 1fr));
+	gap: 4px;
+	margin-top: 2px;
+}
+.band-axis {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	padding-top: 5px;
+}
+.band-axis-title {
+	font-family: var(--eise-mono);
+	font-size: 9px;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--eise-muted-2);
+	margin-bottom: 4px;
+}
+.band-axis-scale { position: relative; width: 100%; height: 150px; }
+.band-tick {
+	position: absolute;
+	right: 0;
+	transform: translateY(-50%);
+	font-family: var(--eise-mono);
+	font-size: 9px;
+	font-variant-numeric: tabular-nums;
+	color: var(--eise-label);
+}
+.band-tick.unity { color: var(--eise-muted-2); }
+
+.band-col {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	padding: 5px 0 4px;
+	border-radius: 7px;
+	cursor: pointer;
+}
+.band-col.selected { background: rgba(255, 255, 255, 0.07); }
+
+/* Native range turned on its side, not a custom fader: same control, same
+   accent-color, same everything as the rest of the panel. */
+.panel .band-fader {
+	writing-mode: vertical-lr;
+	direction: rtl;
+	width: 4px;
+	height: 150px;
+	margin: 0;
+}
+.band-val {
+	font-family: var(--eise-mono);
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--eise-bright);
+}
+.band-val.neutral { color: var(--eise-label); }
+.band-px {
+	font-family: var(--eise-mono);
+	font-size: 9px;
+	color: var(--eise-label);
+	text-align: center;
+	line-height: 1.2;
+}
+/* A floored band reads differently from one that is merely quiet. */
+.band-px.floored { color: var(--eise-link); }
+
+/* Inside the band group it is a band setting, so it sits with the faders
+   rather than floating between the two groups. */
+.band-lum { margin: 0 0 12px; }
+.band-head-row .band-head { margin: 0; }
+.band-floor-row { margin-top: 14px; }
+.band-hint {
+	margin: 0;
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--eise-label);
 }
 
 /* RGB alignment: checkbox left, manual toggle right, on one line. */

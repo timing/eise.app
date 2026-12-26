@@ -30,33 +30,64 @@ hat_transform (float *temp, float *base, int st, int size, int sc)
       + base[st * (2 * size - 2 - (i + sc))];
 }
 
-/* actual sharpening algorithm */
+/* Per-band sharpening.
+ *
+ * `gains[lev]` multiplies that band's detail plane; 1.0 leaves it untouched and
+ * all five at 1.0 reconstructs the input exactly. `floors[lev]` is a soft
+ * threshold applied BEFORE the gain, in multiples of that band's own standard
+ * deviation. The floor is the one per-band control a gain cannot imitate: a
+ * gain scales noise and real structure by the same factor, shrinking the small
+ * coefficients first separates them.
+ */
 void
-wavelet_sharpen (float *imageData, unsigned int width,
-		 unsigned int height, double amount, double radius)
+wavelet_bands (float *imageData, unsigned int width, unsigned int height,
+	       float *gains, float *floors)
 {
   float *fimg[3]; // For original, high-pass, and low-pass images
-  float *temp, amt;
-  unsigned int i, lev, lpass, hpass, size, col, row;
+  float *temp, amt, thr, maxv, cut;
+  unsigned int i, lev, lpass, hpass, size, col, row, maskCount;
+  unsigned char *mask;
 
   size = width * height;
 
-  // Allocate memory for fimg arrays
   for (i = 0; i < 3; i++) {
 	fimg[i] = (float *)malloc(size * sizeof(float));
 	if (fimg[i] == NULL) {
-	  // Handle memory allocation failure
-	  // For simplicity, just return; in real code, you might want to free allocated memory
 	  return;
 	}
   }
 
-  // Initialize fimg[0] with imageData
+  /* The floors are expressed in multiples of a band's sigma, and on a planetary
+     frame most of the picture is empty sky. Measuring sigma over the whole
+     frame would dilute it with background and make the floor far weaker than
+     the number on screen says. Measure on the object instead. */
+  mask = (unsigned char *) malloc (size);
+  maskCount = 0;
+  if (mask)
+    {
+      maxv = 0.0f;
+      for (i = 0; i < size; i++)
+	if (imageData[i] > maxv)
+	  maxv = imageData[i];
+      cut = maxv * 0.12f;
+      for (i = 0; i < size; i++)
+	{
+	  mask[i] = imageData[i] > cut ? 1 : 0;
+	  maskCount += mask[i];
+	}
+      /* Caught almost nothing: a dark or oddly scaled frame. Measuring
+         everything is a better guess than measuring a handful of pixels. */
+      if (maskCount < size / 20)
+	{
+	  free (mask);
+	  mask = NULL;
+	}
+    }
+
   for (i = 0; i < size; i++) {
 	fimg[0][i] = imageData[i];
   }
 
-  /* FIXME: replace by GIMP functions */
   temp = (float *) malloc (MAX2 (width, height) * sizeof (float));
 
   hpass = 0;
@@ -79,12 +110,34 @@ wavelet_sharpen (float *imageData, unsigned int width,
 	      fimg[lpass][row * width + col] = temp[row] * 0.25;
 	    }
 	}
-      amt = amount * exp (-(lev - radius) * (lev - radius) / 1.5) + 1;
+
+      /* fimg[hpass] becomes this band's detail plane. */
+      for (i = 0; i < size; i++)
+	fimg[hpass][i] -= fimg[lpass][i];
+
+      thr = 0.0f;
+      if (floors[lev] > 0.0f)
+	{
+	  double acc = 0.0;
+	  unsigned int n = 0;
+	  for (i = 0; i < size; i++)
+	    if (!mask || mask[i])
+	      {
+		acc += (double) fimg[hpass][i] * (double) fimg[hpass][i];
+		n++;
+	      }
+	  if (n)
+	    thr = floors[lev] * (float) sqrt (acc / (double) n);
+	}
+
+      amt = gains[lev];
       for (i = 0; i < size; i++)
 	{
-	  fimg[hpass][i] -= fimg[lpass][i];
-	  fimg[hpass][i] *= amt;
-	
+	  float v = fimg[hpass][i];
+	  if (thr > 0.0f)
+	    v = v > thr ? v - thr : (v < -thr ? v + thr : 0.0f);
+	  fimg[hpass][i] = v * amt;
+
 	  if (hpass)
 	    fimg[0][i] += fimg[hpass][i];
 	}
@@ -94,15 +147,37 @@ wavelet_sharpen (float *imageData, unsigned int width,
   for (i = 0; i < size; i++)
     fimg[0][i] = fimg[0][i] + fimg[lpass][i];
 
-  // Copy the result back to imageData
   for (i = 0; i < size; i++) {
     imageData[i] = fimg[0][i];
   }
 
-  // Free allocated memory
   for (i = 0; i < 3; i++) {
-    free(fimg[i]);
+    free (fimg[i]);
   }
-  
+
+  if (mask)
+    free (mask);
   free (temp);
+}
+
+/* Legacy entry point. The old UI's two numbers describe a Gaussian bump over
+ * the level index, so it is exactly one of the curves wavelet_bands can take.
+ * Kept so saved settings and any other caller behave identically.
+ */
+void
+wavelet_sharpen (float *imageData, unsigned int width,
+		 unsigned int height, double amount, double radius)
+{
+  float gains[5], floors[5];
+  int k;
+  double d;
+
+  for (k = 0; k < 5; k++)
+    {
+      d = (double) k - radius;
+      gains[k] = (float) (amount * exp (-d * d / 1.5) + 1.0);
+      floors[k] = 0.0f;
+    }
+
+  wavelet_bands (imageData, width, height, gains, floors);
 }

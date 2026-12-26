@@ -202,6 +202,9 @@ const SETTING_LABELS = {
 	postNoiseReduction: 'Noise reduction (post)',
 	waveletsRadius: 'Wavelet radius',
 	waveletsAmount: 'Wavelet amount',
+	advancedSharpen: 'Advanced sharpening',
+	waveletBands: 'Wavelet band gains',
+	waveletFloor: 'Wavelet noise floor',
 	deconvRadius: 'Deconvolution radius',
 	deconvIterations: 'Deconvolution iterations',
 	usmRadius: 'Unsharp radius',
@@ -250,6 +253,9 @@ export function formatSettings(settings) {
 		let value;
 		if (typeof raw === 'boolean') value = raw ? 'yes' : 'no';
 		else if (key === 'drizzle_scale') value = `${raw}×`;
+		// Per-band settings are arrays of five. Checked before the object test
+		// below, which would otherwise drop them from the display entirely.
+		else if (Array.isArray(raw)) value = raw.join(' / ');
 		else if (typeof raw === 'object') continue;
 		else value = `${raw}${SETTING_UNITS[key] || ''}`;
 		rows.push({ label: SETTING_LABELS[key] || key, value });
