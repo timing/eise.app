@@ -824,6 +824,11 @@ function checkStackBrightness(data, width, height) {
 	// stopped, so without it the event says "black" and nothing about why.
 	track('stack_black', {
 		...getTrackingContext(),
+		// Not in the tracking context, and stack_start is the only other event
+		// that carries it. Without it a black report says "images/image" and
+		// nothing about WHAT was black, so triaging one means scraping the
+		// "File: X" line back out of logs_tail.
+		filename: getInputFilename() || null,
 		verdict: stats.verdict,
 		peak: stats.max8,
 		mean: Math.round(stats.mean8 * 100) / 100,

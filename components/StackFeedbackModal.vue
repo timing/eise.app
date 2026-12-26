@@ -219,15 +219,15 @@ async function submit() {
 		const raw = email.value.trim().slice(0, 254);
 		const addr = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) ? raw : '';
 
-		let imagePath = null;
+		let upload = null;
 		if (attach.value && attachable.value) {
-			const up = await uploadFeedbackImage({
+			upload = await uploadFeedbackImage({
 				blob: props.image,
 				kind: props.kind,
 				stackJobId: getStackJobId(),
 			});
-			imagePath = up?.path || null;
 		}
+		const imagePath = upload?.path || null;
 
 		const stats = props.brightness;
 		const shared = {
@@ -245,6 +245,14 @@ async function submit() {
 			image_state: !attachable.value ? 'unavailable'
 				: !attach.value ? 'declined'
 				: imagePath ? 'sent' : 'failed',
+			// Only on the attempts, so the reports that never tried to attach
+			// don't carry two dead keys. 'failed' on its own says an
+			// attachment was lost but not whether to fix the origin list, the
+			// size cap or nothing at all; image_error is that answer, and
+			// image_bytes is what makes a size rejection readable.
+			...(upload
+				? { image_bytes: upload.bytes, ...(upload.reason ? { image_error: upload.reason } : {}) }
+				: {}),
 			verdict: stats?.verdict || null,
 			peak: stats ? stats.max8 : null,
 			mean: stats ? Math.round(stats.mean8 * 100) / 100 : null,
