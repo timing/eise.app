@@ -73,9 +73,23 @@ export function useStackJobTelemetry() {
 	}
 
 	function emitPing() {
-		const snap = pingSnapshot();
-		const delta = getLogDelta();
-		if (delta) Object.assign(snap, delta);
+		// Telemetry must never be able to take down the run. The first ping is
+		// emitted synchronously from startStackJob(), which is called straight
+		// out of the stack_start bus handler, so a throw in here propagates into
+		// the handler and kills the stack itself — found by
+		// `stack-outcome-verify.mjs --fault degraded`, where a throwing
+		// performance.memory getter stopped the whole job rather than just
+		// costing it a prop. A dropped ping is a rounding error; a dropped stack
+		// is the product.
+		let snap, delta;
+		try {
+			snap = pingSnapshot();
+			delta = getLogDelta();
+			if (delta) Object.assign(snap, delta);
+		} catch {
+			pingCount++;
+			return;
+		}
 		// track() returns Promise<boolean> from the eise beacon. On failure, push
 		// this ping's log lines back into the retry buffer so the next successful
 		// ping prepends them. Silent failures (network hiccup, throttled hidden
@@ -124,10 +138,26 @@ export function useStackJobTelemetry() {
 	// is torn down; see the ORDERING RULE above.
 	function fire(eventName, props) {
 		if (!claimStackTerminal()) return false;
-		const snap = getStackSnapshotProps();
-		const tail = getLogTail();  // Guaranteed pre-death context even if pings dropped.
+		// Everything below runs AFTER the claim, so a throw here loses this job's
+		// only terminal: silently, permanently, and for every path at once, since
+		// all three terminals funnel through this one function. The prop sources
+		// are plain property reads today, but a future one that throws would take
+		// the lot down, and a missing terminal is the failure this whole module
+		// exists to prevent. A degraded beacon beats no beacon.
+		let payload;
+		try {
+			// getLogTail: pre-death context even if the pings dropped.
+			payload = { ...getStackSnapshotProps(), ...(getLogTail() || {}), ...(props || {}) };
+		} catch (err) {
+			payload = {
+				...(props || {}),
+				telemetry_degraded: String(err?.message || err).slice(0, 150),
+			};
+		}
+		// Reported BEFORE the teardown so the event never depends on it, and so
+		// that stopHeartbeat() throwing could not swallow the beacon either.
+		track(eventName, payload);
 		stopHeartbeat();
-		track(eventName, { ...snap, ...(tail || {}), ...(props || {}) });
 		return true;
 	}
 

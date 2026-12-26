@@ -45,6 +45,18 @@ function flag(name, fallback) {
 const origin = flag('origin', 'http://localhost:3000');
 const timeoutMs = Number(flag('timeout', '180')) * 1000;
 const headed = argv.includes('--headed') && argv.splice(argv.indexOf('--headed'), 1);
+//   degraded      a prop source throws while the terminal is being assembled.
+//                 The claim is already taken at that point, so without the
+//                 try/catch in fire() the job would lose its only terminal,
+//                 silently and for every path at once. The run itself SUCCEEDS;
+//                 what is asserted is that the beacon still arrives, carrying
+//                 telemetry_degraded instead of its usual context.
+const fault = flag('fault', 'worker');
+if (!['worker', 'watchdog-race', 'prestart', 'degraded'].includes(fault)) {
+	console.error(`--fault must be worker|watchdog-race|prestart|degraded, got ${fault}`);
+	process.exit(1);
+}
+
 // Which terminal this run should produce. 'failed' arms the fault; 'finished'
 // lets the stack complete, which is the only way to cover reportStackFinished.
 const expect = flag('expect', 'failed');
@@ -52,7 +64,14 @@ if (!['failed', 'finished'].includes(expect)) {
 	console.error(`--expect must be failed|finished, got ${expect}`);
 	process.exit(1);
 }
-const wantEvent = expect === 'failed' ? 'stack_failed' : 'stack_finished';
+// degraded arms no failure, so the run completes: the terminal to wait for is
+// the success one whatever --expect said.
+const wantEvent = (fault === 'degraded' || expect === 'finished') ? 'stack_finished' : 'stack_failed';
+// A degraded run may still end either way depending on what the broken prop
+// source breaks on its way past; the assertion is that a terminal arrived.
+const anyTerminal = () => (fault === 'degraded'
+	? [...named('stack_finished'), ...named('stack_failed')]
+	: named(wantEvent));
 // How long after a worker GPUDevice is created to destroy it. Must outlast
 // stack_start so there is a live job and a running heartbeat to test.
 // flag() splices its pair out of argv, so this has to run before argv[0] is
@@ -78,11 +97,6 @@ const wantEvent = expect === 'failed' ? 'stack_failed' : 'stack_finished';
 //                 job starts, so a guard that is only armed there would swallow
 //                 the second pre-start failure — and 149 failures per 14 days
 //                 have no stack_start.
-const fault = flag('fault', 'worker');
-if (!['worker', 'watchdog-race', 'prestart'].includes(fault)) {
-	console.error(`--fault must be worker|watchdog-race|prestart, got ${fault}`);
-	process.exit(1);
-}
 const files = (argv.length ? argv : ['Eise-test-files/RGB_Jupiter__000019__21-40-59__data.ser'])
 	.map(f => path.resolve(f));
 const file = files[0];
@@ -133,7 +147,18 @@ await page.route('**/a/event', async (route) => {
 // cache-bust (composables/useWorkerUrl.js) and Playwright matches globs against
 // the full URL including the query; and the file is webgpu_stacking_worker.js
 // (useStacker.js:1663), not webgpu_stacking.js. Hence a regex, on the real name.
-if (expect === 'failed' && fault === 'prestart') {
+if (fault === 'degraded') {
+	// getStackSnapshotProps() reads performance.memory; make that read throw.
+	// addInitScript lands before any app code runs, in the page where the
+	// terminal is assembled.
+	await page.addInitScript(() => {
+		Object.defineProperty(performance, 'memory', {
+			configurable: true,
+			get() { throw new Error('synthetic prop-source failure'); },
+		});
+	});
+	console.log('fault armed: reading performance.memory throws, so terminal props cannot be built');
+} else if (expect === 'failed' && fault === 'prestart') {
 	await page.route(/webgpu_analyze_worker\.js/, (route) => route.abort());
 	console.log('fault armed: the analyze worker fails to load, which kills the run pre-start');
 } else if (expect === 'failed') {
@@ -185,11 +210,12 @@ if (expect === 'failed' && fault === 'watchdog-race') {
 // Wait for the terminal beacon itself, not for a UI state: the point of the
 // test is what reached the beacon and when.
 const started = Date.now();
-while (Date.now() - started < timeoutMs && named(wantEvent).length === 0) {
+while (Date.now() - started < timeoutMs && anyTerminal().length === 0) {
 	// Don't burn the full timeout on the wrong outcome: on a failure run that
 	// means the fault missed, and the sooner that is said the better.
-	if (expect === 'failed' && named('stack_finished').length) break;
-	if (expect === 'finished' && named('stack_failed').length) break;
+	if (fault === 'degraded') { /* either terminal ends the wait */ }
+	else if (wantEvent === 'stack_failed' && named('stack_finished').length) break;
+	else if (wantEvent === 'stack_finished' && named('stack_failed').length) break;
 	const state = await page.evaluate(() => {
 		const visible = (sel) => { const el = document.querySelector(sel); return !!el && !!el.offsetParent; };
 		return {
@@ -227,7 +253,7 @@ if (fault === 'prestart' && named('stack_failed').length) {
 	}
 }
 
-const failed = named(wantEvent);
+const failed = anyTerminal();
 if (!failed.length) {
 	const why = (expect === 'failed' && named('stack_finished').length)
 		? 'the run SUCCEEDED, so the fault never bit (check the worker route still matches)'
@@ -250,7 +276,7 @@ const late = pings.filter(p => p.__at > terminalAt + GRACE_MS);
 
 console.log(`\nbeacon events: ${events.length} total`);
 console.log(`  stack_start=${starts.length} ${wantEvent}=${failed.length} stack_ping=${pings.length} (${late.length} after the terminal)`);
-const otherTerminals = named(expect === 'failed' ? 'stack_finished' : 'stack_failed');
+const otherTerminals = fault === 'degraded' ? [] : named(expect === 'failed' ? 'stack_finished' : 'stack_failed');
 if (otherTerminals.length) failures.push(`${otherTerminals.length} ${expect === 'failed' ? 'stack_finished' : 'stack_failed'} alongside the expected terminal`);
 
 if (fault !== 'prestart' && starts.length !== 1) failures.push(`expected exactly 1 stack_start, got ${starts.length}`);
@@ -285,7 +311,7 @@ console.log(`                reason=${String(p.reason || '').slice(0, 90)}`);
 // Not pinned to one value: a lost device can surface through the processFiles
 // catch or through a reader emitting `stack-failed`, and BOTH now go through
 // the single reporter. What matters is that only one beacon came out of it.
-if (expect === 'failed') {
+if (expect === 'failed' && fault !== 'degraded') {
 	if (!p.reason) failures.push('stack_failed carries no reason');
 	// Every failure names the file, whichever reporter won the race.
 	if (!p.filename) failures.push('stack_failed carries no filename');
@@ -293,13 +319,22 @@ if (expect === 'failed') {
 	// is only expected when the explicit reporter won.
 	if (fault === 'worker' && !p.file_count) failures.push('stack_failed carries no file_count');
 }
-if (fault !== 'prestart' && typeof p.ms_since_start !== 'number') {
+if (!['prestart', 'degraded'].includes(fault) && typeof p.ms_since_start !== 'number') {
 	failures.push(`ms_since_start is ${JSON.stringify(p.ms_since_start)}; the job trace was cleared before the beacon was built`);
 }
-if (!p.visibility) failures.push(`${wantEvent} is missing visibility (shared snapshot props did not land)`);
-if (typeof p.errors !== 'number') failures.push(`${wantEvent} is missing the errors counter (shared snapshot props did not land)`);
-if (!p.stack_job_id) failures.push(`${wantEvent} carries no stack_job_id`);
-if (fault !== 'prestart' && starts.length && p.stack_job_id !== props(starts[0]).stack_job_id) {
+if (fault === 'degraded') {
+	// The whole point: the beacon survives, flagged, rather than disappearing.
+	if (!p.telemetry_degraded) {
+		failures.push('degraded run reported a terminal with no telemetry_degraded flag; the catch in fire() did not run');
+	} else {
+		console.log(`  degraded as designed: ${p.telemetry_degraded}`);
+	}
+} else {
+	if (!p.visibility) failures.push(`${wantEvent} is missing visibility (shared snapshot props did not land)`);
+	if (typeof p.errors !== 'number') failures.push(`${wantEvent} is missing the errors counter (shared snapshot props did not land)`);
+	if (!p.stack_job_id) failures.push(`${wantEvent} carries no stack_job_id`);
+}
+if (!['prestart', 'degraded'].includes(fault) && starts.length && p.stack_job_id !== props(starts[0]).stack_job_id) {
 	failures.push(`${wantEvent} job id does not match stack_start`);
 }
 
