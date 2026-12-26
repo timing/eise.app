@@ -111,6 +111,35 @@ export function getPass2Counters() { return { ...pass2Counters }; }
 // so that mark* from one component and read from another see the same jobTrace.
 const jobTrace = { lastStep: null, lastStepTs: 0, startTs: 0 };
 
+// One-shot terminal guard. It lives here, not in useStackJobTelemetry, because
+// the hook that means "a genuinely new attempt begins" is startNewStackJob()
+// below, and that fires on every attempt — including attempts that die BEFORE
+// stack_start. Arming it only when a job starts loses the second of two
+// consecutive pre-start failures, and 149 failures per 14 days have no
+// stack_start at all (gallery-api/scripts/terminal-hygiene.mjs). Proven with
+// `scripts/stack-outcome-verify.mjs --fault prestart`, which presses Stack
+// twice on a file that cannot initialise the GPU.
+let terminalFired = false;
+export function armStackTerminal() { terminalFired = false; }
+/** Claim the right to report this job's terminal. False means someone already did. */
+export function claimStackTerminal() {
+    if (terminalFired) return false;
+    terminalFired = true;
+    return true;
+}
+
+// Unhandled errors/rejections seen during the current run. Counted by app.vue's
+// window listeners, read by getStackSnapshotProps below. Module-scoped for the
+// same reason jobTrace is: one component observes them, another reports them.
+let unhandledErrors = { count: 0, last: null };
+export function bumpUnhandledError(message) {
+    unhandledErrors.count++;
+    unhandledErrors.last = message;
+}
+export function resetUnhandledErrors() {
+    unhandledErrors = { count: 0, last: null };
+}
+
 export function useProcessingState() {
     // Set filename only (display / export). Does NOT mint a new stack_job_id
     // — post-processor Prev/Next navigation calls this to update the export
@@ -126,6 +155,8 @@ export function useProcessingState() {
     // attempt share one identifier. 8 base-36 chars ≈ 40 bits of entropy —
     // enough for uniqueness within a session without bloating props.
     function startNewStackJob(filename) {
+        // A new attempt may report its own terminal, whatever the last one did.
+        armStackTerminal();
         // Patch size overrides belong to the grid they were chosen on.
         apPatchOverride.value = null;
         // Likewise the recorded stack parameters: they describe the previous
@@ -379,6 +410,40 @@ export function useProcessingState() {
         };
     }
 
+    // Everything a stack_ping carries except ping_seq, which only the heartbeat
+    // itself knows. It lives here rather than in app.vue so that the component
+    // which REPORTS a terminal can ship the same memory / visibility / error
+    // context the pings were carrying, without the beacon having to be routed
+    // through app.vue to get at it.
+    function getStackSnapshotProps() {
+        const now = Date.now();
+        const snap = {
+            ...getStackJobProps(),
+            visibility: typeof document !== 'undefined' ? document.visibilityState : null,
+            errors: unhandledErrors.count,
+        };
+        if (unhandledErrors.last) snap.last_error = String(unhandledErrors.last).slice(0, 150);
+        // performance.memory is Chrome-only; noop elsewhere.
+        if (typeof performance !== 'undefined' && performance.memory) {
+            snap.mem_used_mb = Math.round(performance.memory.usedJSHeapSize / 1024 / 1024);
+            snap.mem_limit_mb = Math.round(performance.memory.jsHeapSizeLimit / 1024 / 1024);
+        }
+        // Pass-2 telemetry: only once we've reached a mediabunny step AND at
+        // least one counter has moved, so it pins the exact stall point instead
+        // of riding along on every event as zeroes.
+        if (jobTrace.lastStep && jobTrace.lastStep.startsWith('mediabunny_')) {
+            const c = getPass2Counters();
+            if (c.packet_count || c.frame_index || c.batch_count || c.decode_queue_size != null) {
+                snap.pass2_packets = c.packet_count;
+                snap.pass2_frames = c.frame_index;
+                snap.pass2_batches = c.batch_count;
+                if (c.decode_queue_size != null) snap.pass2_queue = c.decode_queue_size;
+                if (c.last_frame_ts) snap.pass2_ms_since_frame = now - c.last_frame_ts;
+            }
+        }
+        return snap;
+    }
+
     function markStackStart() { jobTrace.startTs = Date.now(); jobTrace.lastStep = null; jobTrace.lastStepTs = 0; }
     function markStackStep(step) { jobTrace.lastStep = step; jobTrace.lastStepTs = Date.now(); }
     function markStackStop() { jobTrace.startTs = 0; jobTrace.lastStep = null; jobTrace.lastStepTs = 0; }
@@ -436,6 +501,7 @@ export function useProcessingState() {
         setTrackingContext,
         getTrackingContext,
         getStackJobProps,
+        getStackSnapshotProps,
         markStackStart,
         markStackStep,
         markStackStop,

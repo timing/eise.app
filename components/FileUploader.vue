@@ -331,8 +331,8 @@
 			</figure>
 		</div>
 
-		<p class="how-it-works-intro">Eise.app automatically analyzes, crops, centers, and ranks every frame, then aligns and stacks the best ones.
-		This is called lucky imaging: the atmosphere ruins most of your frames, so you only keep the sharp ones and stack those.
+		<p class="how-it-works-intro">After selecting your file(s), Eise.app quickly goes through all frames in your video and analyzes, crops, centers, and ranks them, then the best frames are stacked, to make your image sharper, and less noisy.
+		This is called lucky imaging: the atmosphere is wobbly, so we only want to keep the good frames.
 		After stacking, the post processor opens so you can sharpen the image or fix colors. All aligning and stacking algorithms are inspired on <NuxtLink to="/about/planetary-system-stacker-vs-eise/">Planetary System Stacker</NuxtLink>, created by Rolf Hempel.</p>
 		<!-- Featured community stack. Falls back to hidden when the gallery API is unreachable. -->
 		<NuxtLink v-if="featuredStack" to="/gallery/" class="gallery-pick">
@@ -418,6 +418,7 @@ import { useMediabunnyReader } from '@/composables/useMediabunnyReader';
 import { useImageReader } from '@/composables/useImageReader';
 import { useProcessingState } from '@/composables/useProcessingState';
 import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
+import { useStackJobTelemetry } from '@/composables/useStackJobTelemetry';
 import { useBatchProcessing } from '@/composables/useBatchProcessing';
 import { reportError, UserError } from '@/composables/useSentryReporting';
 import { FFmpegUnsupportedError } from '@/plugins/ffmpeg';
@@ -529,7 +530,6 @@ const {
 	setApSpacingScale: setSharedApSpacingScale,
 	setPixfrac: setSharedPixfrac,
 	getTrackingContext,
-	getStackJobProps,
 	setSelectedFileContext,
 	sourceFile,
 	setSourceFile,
@@ -814,7 +814,8 @@ watch([selectedFiles, isMobileDevice, liteMode], () => {
 }, { immediate: true });
 
 const { addLog, emit: eventBusEmit, on, logs } = useEventBus();
-const { getLogTail, markLogStart } = useStackLogTelemetry();
+const { markLogStart } = useStackLogTelemetry();
+const { reportStackFailed, reportStackCancelled } = useStackJobTelemetry();
 
 // Sync stacking settings to shared state for stacker to use
 watch(minApQuality, (val) => setSharedMinApQuality(val), { immediate: true });
@@ -839,33 +840,48 @@ on('upload-error', (payload) => {
 	}
 });
 
-// Guard so we only fire one stack_failed per processing run — a reader can
-// emit `stack-failed` on the bus AND throw, and we don't want to double-count.
-let stackFailedFired = false;
-
-function trackStackFailed(reason, extraProps) {
-	if (stackFailedFired) return;
-	stackFailedFired = true;
+// Assembles this component's failure props and hands them to useStackJobTelemetry,
+// which owns the one-shot guard, the beacon, the Sentry report and the
+// heartbeat teardown. The guard used to be a `let` right here, which is why a
+// reader give-up could report two or three times: app.vue's watchdog and
+// app.vue's own bus handler could not see it.
+//
+// `error` is the real exception where one exists. Pass none for a known
+// user-facing condition (an unsupported FFmpeg shell is a browser limitation,
+// not a bug) and Sentry stays out of it.
+function trackStackFailed(reason, extraProps, error) {
 	const first = selectedFiles.value?.[0];
-	const tail = getLogTail();
-	// getStackJobProps ships last_step / ms_since_step / ms_since_start so we
-	// can pin where in the funnel the failure landed even without a ping snapshot.
-	// logs_tail belt-and-suspenders the pre-failure context if pings dropped.
-	track('stack_failed', {
-		...getStackJobProps(),
-		...(tail || {}),
-		reason: reason ? String(reason).slice(0, 200) : 'unknown',
-		filename: first?.name ? String(first.name).slice(0, 200) : undefined,
-		file_count: selectedFiles.value?.length || 0,
-		...(extraProps || {}),
-	});
+	const filename = first?.name ? String(first.name).slice(0, 200) : undefined;
+	const reported = reportStackFailed(
+		reason,
+		{
+			filename,
+			file_count: selectedFiles.value?.length || 0,
+			...(extraProps || {}),
+		},
+		error,
+		{ component: 'FileUploader', filename, logs: logs.value },
+	);
+	// Tell app.vue the job is over so it clears stackInFlight and drops the
+	// processing UI. ONLY when this call is the one that reported: the listener
+	// below answers this same event and calls back in here, so emitting
+	// unconditionally recurses until the stack blows. The guard that used to
+	// stop that re-entry lives in useStackJobTelemetry now, and `reported` is how it
+	// reads from here. Anything that lost the race arrived via this event in the
+	// first place, so app.vue has already seen it.
+	if (reported) eventBusEmit('stack-failed', { reason, component: extraProps?.failed_in });
+	return reported;
 }
 
 // Fires when a reader gives up (e.g. "no valid frames") without throwing.
 on('stack-failed', (info) => {
 	const reason = info?.reason || 'unknown';
 	const component = info?.component;
-	trackStackFailed(reason, component ? { failed_in: component } : null);
+	// Readers rarely hand over the exception, and app.vue used to synthesize one
+	// here before reporting to Sentry. Keep doing that so a reader giving up is
+	// still visible there.
+	const error = info?.error || new Error(`Stacking failed: ${reason}`);
+	trackStackFailed(reason, component ? { failed_in: component } : null, error);
 });
 
 
@@ -1156,19 +1172,12 @@ async function startProcessing() {
 		addLog('Lite Mode: max 100 frames, best 30%, 1x stacking, CPU processing');
 	}
 
-	stackFailedFired = false;
 	try {
 		await processFiles(selectedFiles.value);
 	} catch (error) {
 		console.error('Processing error:', error);
-		const filename = selectedFiles.value?.[0]?.name;
-		reportError(error, {
-			component: 'FileUploader',
-			action: 'processFiles',
-			filename,
-			logs: logs.value
-		});
-		trackStackFailed(error?.message, { failed_in: 'processFiles' });
+		// Reports to analytics AND Sentry; both used to be fired separately here.
+		trackStackFailed(error?.message, { failed_in: 'processFiles' }, error);
 		const errorMsg = error.message || 'An error occurred during processing';
 		isProcessing.value = false;
 		eventBusEmit('stop-loading');
@@ -1189,12 +1198,11 @@ async function startProcessing() {
 }
 
 function cancelProcessing() {
-	// getStackJobProps carries last_step + ms_since_start so we can tell "user
-	// clicked cancel at 2s" (mis-click) from "cancelled at 3min while stuck at
-	// mediabunny_pass2_stacking" (fed up with a slow reader). logs_tail brings
-	// the pre-cancel log context so cancels are debuggable too.
-	const tail = getLogTail();
-	track('stack_cancelled', { ...getStackJobProps(), ...(tail || {}), reason: 'user_click' });
+	// The beacon carries last_step + ms_since_start, so we can tell "user clicked
+	// cancel at 2s" (mis-click) from "cancelled at 3min while stuck at
+	// mediabunny_pass2_stacking" (fed up with a slow reader), plus logs_tail for
+	// the pre-cancel context.
+	reportStackCancelled('user_click');
 	isProcessing.value = false;
 	selectedFiles.value = [];
 	if (fileInput.value) {
@@ -1487,19 +1495,12 @@ async function processCombinedMode() {
 	if (selectedFiles.value.length === 0) return;
 	clearError();
 
-	stackFailedFired = false;
 	try {
 		await processFiles(selectedFiles.value, { skipBatchChoice: true });
 	} catch (error) {
 		console.error('Processing error:', error);
-		const filename = selectedFiles.value?.[0]?.name;
-		reportError(error, {
-			component: 'FileUploader',
-			action: 'processFiles',
-			filename,
-			logs: logs.value
-		});
-		trackStackFailed(error?.message, { failed_in: 'processFiles' });
+		// Reports to analytics AND Sentry; both used to be fired separately here.
+		trackStackFailed(error?.message, { failed_in: 'processFiles' }, error);
 		const errorMsg = error.message || 'An error occurred during processing';
 		isProcessing.value = false;
 		eventBusEmit('stop-loading');

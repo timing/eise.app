@@ -117,14 +117,14 @@ import { useEventBus } from '@/composables/eventBus';
 import FileMetaCard from '@/components/FileMetaCard.vue';
 import { useTracking } from '@/composables/useTracking';
 import { useProcessingState } from '@/composables/useProcessingState';
-import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
+import { useStackJobTelemetry } from '@/composables/useStackJobTelemetry';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { useFeedback } from '@/composables/useFeedback';
 
 const { on, addLog, emit } = useEventBus();
 const { track } = useTracking();
-const { getTrackingContext, getStackJobProps, sourceFile, sourceColorProfile } = useProcessingState();
-const { getLogTail } = useStackLogTelemetry();
+const { getTrackingContext, sourceFile, sourceColorProfile } = useProcessingState();
+const { reportStackCancelled } = useStackJobTelemetry();
 const { workerUrl } = useWorkerUrl();
 const { openFeedback } = useFeedback();
 
@@ -418,8 +418,7 @@ onMounted(async () => {
 
 
 function cancelProcessing() {
-	const tail = getLogTail();
-	track('stack_cancelled', { ...getStackJobProps(), ...(tail || {}), reason: 'user_click' });
+	reportStackCancelled('user_click');
 	emit('stop-loading');
 	emit('cancel-processing');
 	showCancelledMessage.value = true;

@@ -9,11 +9,12 @@ import { ref, computed, provide, defineAsyncComponent, watch } from 'vue';
 import { useEventBus } from '@/composables/eventBus';
 import { useStacker, WebGPUUnavailableError } from '@/composables/useStacker';
 import { useTracking } from '@/composables/useTracking';
-import { useProcessingState, getPass2Counters } from '@/composables/useProcessingState';
+import { useProcessingState, bumpUnhandledError, resetUnhandledErrors } from '@/composables/useProcessingState';
 import { reportError } from '@/composables/useSentryReporting';
 import { useLiteMode } from '@/composables/useLiteMode';
 import { useContinuousStacking } from '@/composables/useContinuousStacking';
 import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
+import { useStackJobTelemetry } from '@/composables/useStackJobTelemetry';
 
 const { on, emit: eventBusEmit, addLog } = useEventBus();
 const { stackFramesLocally } = useStacker();
@@ -30,7 +31,7 @@ const {
 const { track, trackHumanInteraction } = useTracking();
 const {
 	getTrackingContext,
-	getStackJobProps,
+	getStackSnapshotProps,
 	getInputFilename,
 	getSelectedFileContext,
 	markStackStart,
@@ -38,7 +39,15 @@ const {
 	markStackStop,
 	mergeStackSettings,
 } = useProcessingState();
-const { resetLogCursor, getLogDelta, handleDeltaAckFailure, getLogTail } = useStackLogTelemetry();
+const { getLogTail } = useStackLogTelemetry();
+// Owns the one-shot terminal guard AND the stack_ping heartbeat, so a terminal
+// can never be reported twice and can never leave the heartbeat running.
+const {
+	startStackJob,
+	stopHeartbeat,
+	reportStackFailed,
+	reportStackFinished,
+} = useStackJobTelemetry();
 
 // Device baseline: iOS has no performance.memory, so mem_used_mb on stack_ping is
 // null there. navigator.deviceMemory (GB, rounded) and hardwareConcurrency give a
@@ -243,82 +252,18 @@ function detectBrowser() {
 // bogus stack_failed for the cancelled run. isProcessing.value would work most
 // of the time, but a few code paths leave it true after cancel.
 let stackInFlight = false;
-let lastStackStep = null;
-let lastStackStepTs = 0;
+// Set by `cancel-processing`, cleared when a new job starts. Readers check
+// their own `cancelled` flag only at loop boundaries (useAviReader.js:509 and
+// :1386, and the same shape in the other readers), so analysis that had already
+// finished still emits `quality-selection-ready` after the user cancels — and
+// the frame selector appeared on top of the "cancelled" message. Reproduced on
+// production as well as locally, at every cancel time from 2s to 6s, by
+// scripts/cancel-repro.mjs. This is the choke point that keeps a cancelled run
+// off the screen; stopping the work itself is a reader-side fix.
+let jobCancelled = false;
 // One-shot guard for the pagehide/visibilitychange abandoned beacon (see the
 // pagehide handler below). Reset on each stack start.
 let stackAbandonedFired = false;
-// One-shot guard for the continuous-mode terminal. Continuous runs can reach
-// the terminal from two directions -- the completion watcher, or the user
-// clicking a snapshot in ContinuousStackingResults while the run is still
-// going -- and both must not double-fire. Reset on each stack start.
-let continuousTerminalFired = false;
-
-// stack_ping: 2s heartbeat emitted while a stack is in flight. Fills the
-// blind spot between stack_step checkpoints — half the silent-death bucket
-// in the mediabunny funnel lives in a >2min gap after `crop_detected` with
-// no telemetry (section 11.15+ of MEDIABUNNY_RELIABILITY.md). The heartbeat
-// carries: last stack_step reached, time since that step, time since start,
-// tab visibility (a hidden tab may be throttled and look "silent"), heap
-// usage where the browser exposes it, and the running counts / last message
-// of any unhandled errors or rejections caught by the watchdog.
-const STACK_PING_INTERVAL_MS = 2000;
-const STACK_PING_MAX = 300;  // Safety: cap at 10 minutes to prevent runaway.
-// Log delta / tail helpers live in useStackLogTelemetry so cancel sites in
-// FileUploader / VideoFrameProcessor can attach `logs_tail` to their terminal
-// events without plumbing through the bus.
-let stackPingTimer = null;
-let stackPingCount = 0;
-let stackStartTs = 0;
-let unhandledErrorCount = 0;
-let lastUnhandledError = null;
-
-function stackPingSnapshot() {
-	const now = Date.now();
-	const snap = {
-		...getTrackingContext(),
-		ping_seq: stackPingCount,
-		last_step: lastStackStep || 'none',
-		ms_since_step: lastStackStepTs ? now - lastStackStepTs : null,
-		ms_since_start: stackStartTs ? now - stackStartTs : null,
-		visibility: typeof document !== 'undefined' ? document.visibilityState : null,
-		errors: unhandledErrorCount,
-	};
-	if (lastUnhandledError) snap.last_error = String(lastUnhandledError).slice(0, 150);
-	// performance.memory is Chrome-only; noop elsewhere.
-	if (typeof performance !== 'undefined' && performance.memory) {
-		snap.mem_used_mb = Math.round(performance.memory.usedJSHeapSize / 1024 / 1024);
-		snap.mem_limit_mb = Math.round(performance.memory.jsHeapSizeLimit / 1024 / 1024);
-	}
-	// Pass-2 telemetry: only include when we've reached a mediabunny step
-	// AND at least one counter has moved. Lets us pin the exact stall point
-	// (iterator vs decoder output vs backpressure vs batch) instantly.
-	if (lastStackStep && lastStackStep.startsWith('mediabunny_')) {
-		const c = getPass2Counters();
-		if (c.packet_count || c.frame_index || c.batch_count || c.decode_queue_size != null) {
-			snap.pass2_packets = c.packet_count;
-			snap.pass2_frames = c.frame_index;
-			snap.pass2_batches = c.batch_count;
-			if (c.decode_queue_size != null) snap.pass2_queue = c.decode_queue_size;
-			if (c.last_frame_ts) snap.pass2_ms_since_frame = now - c.last_frame_ts;
-		}
-	}
-	return snap;
-}
-
-function emitStackPing() {
-	const snap = stackPingSnapshot();
-	const delta = getLogDelta();
-	if (delta) Object.assign(snap, delta);
-	// track() returns Promise<boolean> from the eise beacon. On failure, push
-	// this ping's log lines back into the retry buffer so the next successful
-	// ping prepends them. Silent failures (network hiccup, throttled hidden tab)
-	// used to lose those lines because getLogDelta advanced the cursor eagerly.
-	track('stack_ping', snap).then((ok) => {
-		if (!ok && delta) handleDeltaAckFailure(delta);
-	});
-	stackPingCount++;
-}
 
 // Warm the post-processor chunks in the background while the stack runs. The
 // stack takes seconds-to-minutes, so by the time we navigate on success the
@@ -336,52 +281,23 @@ function preloadPostProcessor() {
 	import('@/components/BatchPostProcessor.vue').catch(() => {});
 }
 
-function startStackPing() {
-	if (stackPingTimer) return;  // Already running.
-	stackStartTs = Date.now();
-	lastStackStepTs = 0;
-	stackPingCount = 0;
-	unhandledErrorCount = 0;
-	lastUnhandledError = null;
-	stackAbandonedFired = false;  // Fresh job: allow one abandoned event again.
-	continuousTerminalFired = false;
-	resetLogCursor();  // Only ship logs from this run onward; drain the retry buffer too.
-	// Sync trace state so terminal fires in other components (FileUploader
-	// cancel, VideoFrameProcessor cancel) can pick up ms_since_start / last_step
-	// via getStackJobProps() without plumbing.
-	markStackStart();
-	// Fire once immediately so we can tell "processing started" from
-	// "processing entered and instantly died" (first ping vs no ping).
-	emitStackPing();
-	stackPingTimer = setInterval(() => {
-		if (stackPingCount >= STACK_PING_MAX) { stopStackPing(); return; }
-		emitStackPing();
-	}, STACK_PING_INTERVAL_MS);
-}
-
-function stopStackPing() {
-	if (!stackPingTimer) return;
-	clearInterval(stackPingTimer);
-	stackPingTimer = null;
-	markStackStop();
-}
-
+// Watchdog beacon. Readers emit `upload-error` before `stack-failed`, so for a
+// reader give-up this is the FIRST reporter to run and therefore the one that
+// wins — which is what we want: it runs before anything tears the job trace
+// down, so it carries a live last_step. The explicit report that follows is a
+// no-op, and that is the ~104 jobs/14d of duplicate stack_failed gone.
 function trackWatchdogFailure(kind, message) {
 	if (!stackInFlight) return;
 	if (isBatchProcessing.value) return;  // Batch mode owns its own error tracking.
 	stackInFlight = false;
-	// Snapshot BEFORE stopping pings so we ship the same mem/visibility/timing
-	// context the pings were carrying, plus the fresh error the listener set.
-	const snap = stackPingSnapshot();
-	const tail = getLogTail();  // Guaranteed pre-death log tail even if pings dropped.
-	stopStackPing();
-	// snap already carries getTrackingContext() via stackPingSnapshot(), plus
-	// live last_step/ms_since_step/mem — no need to add getStackJobProps here.
-	track('stack_failed', {
-		...snap,
-		...(tail || {}),
-		reason: `unhandled:${kind}:${String(message || '').slice(0, 150)}`,
+	// filename matters here: with first-writer-wins, a job the watchdog reports
+	// never reaches FileUploader's reporter, which is what used to attach the
+	// filename. Without this the ~104 jobs/14d the watchdog wins would name no
+	// file at all. file_count stays FileUploader's, it has no meaning up here.
+	const filename = getInputFilename();
+	reportStackFailed(`unhandled:${kind}:${String(message || '').slice(0, 150)}`, {
 		failed_in: 'watchdog',
+		filename: filename ? String(filename).slice(0, 200) : undefined,
 	});
 }
 
@@ -490,22 +406,24 @@ onMounted(async () => {
 		isSelectingColorProfile.value = false;
 		isProcessing.value = true;
 		stackInFlight = true;
-		lastStackStep = null;
 		// Emit start-loading immediately so VideoFrameProcessor shows loading state
 		eventBusEmit('start-loading', 'Preparing to analyze...');
 		track('stack_start', stackStartProps());
 		preloadPostProcessor();
-		startStackPing();
+		stackAbandonedFired = false;  // Fresh job: allow one abandoned event again.
+		jobCancelled = false;
+		startStackJob();
 	});
 	on('debayer-processing-started', () => {
 		// For SER files where color profile selector was skipped (e.g., forced pattern)
 		isProcessing.value = true;
 		stackInFlight = true;
-		lastStackStep = null;
 		eventBusEmit('start-loading', 'Preparing to analyze...');
 		track('stack_start', stackStartProps());
 		preloadPostProcessor();
-		startStackPing();
+		stackAbandonedFired = false;  // Fresh job: allow one abandoned event again.
+		jobCancelled = false;
+		startStackJob();
 	});
 	on('quality-selection-ready', handleQualitySelectionReady);
 	on('cropped-ser-ready', (data) => {
@@ -517,36 +435,21 @@ onMounted(async () => {
 		// Optional second arg carries step-specific detail (the NCC dispatch
 		// steps use it to ship AP count, search radius and dispatch timings).
 		// Tracking context goes last so a step can never shadow reader/job id.
-		lastStackStep = step;
-		lastStackStepTs = Date.now();
-		markStackStep(step);  // Mirror to shared trace so other components' terminals see it.
+		markStackStep(step);  // Shared trace: every terminal site reads last_step from it.
 		track('stack_step', { step, ...(props || {}), ...getTrackingContext() });
 	});
-	on('stack-failed', (data) => {
-		// In batch mode, batch processing handles individual failures
-		if (isBatchProcessing.value) {
-			return;
-		}
+	// Lifecycle only: flip the UI flags. The beacon, the Sentry report and the
+	// heartbeat teardown all belong to useStackJobTelemetry, whichever reporter got
+	// there first. This file used to fire its own stack_failed here as well,
+	// which is why a reader give-up logged two or three times (138 jobs / 408
+	// events per 14 days, gallery-api/scripts/terminal-hygiene.mjs).
+	on('stack-failed', () => {
+		// In batch mode, batch processing handles individual failures.
+		if (isBatchProcessing.value) return;
 		stackInFlight = false;  // Explicit failure, watchdog stays quiet.
-		const snap = stackPingSnapshot();
-		const tail = getLogTail();
-		stopStackPing();
-		// snap carries base context + live trace; no need to re-add getStackJobProps.
-		track('stack_failed', {
-			...snap,
-			...(tail || {}),
-			reason: String(data?.reason || 'unknown').slice(0, 150),
-			component: String(data?.component || 'unknown').slice(0, 60),
-			failed_in: 'event',
-		});
 		isProcessing.value = false;
-		const error = data?.error || new Error(`Stacking failed: ${data?.reason || 'unknown reason'}`);
-		reportError(error, {
-			component: data?.component || 'unknown',
-			action: 'stacking'
-		});
 	});
-	on('cancel-processing', () => { stackInFlight = false; stopStackPing(); });
+	on('cancel-processing', () => { stackInFlight = false; jobCancelled = true; stopHeartbeat(); });
 
 	// Every `upload-error` bus emit paints a red banner in FileUploader.vue
 	// (~15 catch-all failure sites, from FFmpeg OOM to worker-caught GPU faults).
@@ -579,12 +482,12 @@ onMounted(async () => {
 	// see WHEN in the ping timeline an error appeared, not just that one did.
 	window.addEventListener('unhandledrejection', (ev) => {
 		const msg = ev.reason?.message || String(ev.reason || '');
-		if (stackInFlight) { unhandledErrorCount++; lastUnhandledError = `rejection:${msg}`; }
+		if (stackInFlight) bumpUnhandledError(`rejection:${msg}`);
 		trackWatchdogFailure('rejection', msg);
 	});
 	window.addEventListener('error', (ev) => {
 		const msg = ev.message || 'error';
-		if (stackInFlight) { unhandledErrorCount++; lastUnhandledError = `error:${msg}`; }
+		if (stackInFlight) bumpUnhandledError(`error:${msg}`);
 		trackWatchdogFailure('error', msg);
 	});
 
@@ -609,7 +512,9 @@ function fireStackAbandoned(at) {
 	if (!stackInFlight || stackAbandonedFired) return;
 	if (typeof window === 'undefined' || !window.eise || typeof window.eise.sendBeacon !== 'function') return;
 	stackAbandonedFired = true;
-	const snap = stackPingSnapshot();
+	// Not a terminal: the job may still be alive and finish normally after the
+	// tab comes back, so this deliberately bypasses useStackJobTelemetry's guard.
+	const snap = getStackSnapshotProps();
 	const tail = getLogTail();
 	// Fire-and-forget — sendBeacon queues the request even as the tab dies.
 	window.eise.sendBeacon('stack_abandoned', {
@@ -622,6 +527,9 @@ function fireStackAbandoned(at) {
 const { getStackingMode, setContinuousResults } = useProcessingState();
 
 function handleQualitySelectionReady(data) {
+	// The user cancelled while this was in flight: don't put them in the frame
+	// selector they just backed out of.
+	if (jobCancelled) return;
 	qualityFrames.value = data.frames;
 	qualityWorkers.value = data.workers;
 	qualityUseWebGPU.value = data.useWebGPU || false;
@@ -892,35 +800,13 @@ function handleWebGPUCancel() {
 // 324 silent jobs (61%, vs 27% for single mode), which is 13% of the entire
 // silent bucket. These two functions close that.
 function finishContinuousJob() {
-	if (continuousTerminalFired) return;
-	continuousTerminalFired = true;
 	stackInFlight = false;
-	stopStackPing();
-	const tail = getLogTail();
-	track('stack_finished', {
-		...getStackJobProps(),
-		...(tail || {}),
-		snapshot_count: continuousResults.value.length,
-	});
+	reportStackFinished({ snapshot_count: continuousResults.value.length });
 }
 
 function failContinuousJob(reason) {
-	if (continuousTerminalFired) return;
-	continuousTerminalFired = true;
 	stackInFlight = false;
-	// Snapshot before stopping pings so the terminal carries the same
-	// mem/visibility/timing context the pings were carrying. A lost GPU device
-	// is the common cause here and it shows up in mem_used_mb.
-	const snap = stackPingSnapshot();
-	const tail = getLogTail();
-	stopStackPing();
-	track('stack_failed', {
-		...snap,
-		...(tail || {}),
-		reason: String(reason || 'unknown').slice(0, 150),
-		component: 'useContinuousStacking',
-		failed_in: 'continuous',
-	});
+	reportStackFailed(reason, { component: 'useContinuousStacking', failed_in: 'continuous' });
 	isProcessing.value = false;
 }
 
@@ -929,19 +815,16 @@ async function handleStackedImageReady(data) {
 	if (isBatchProcessing.value || isShowingContinuousResults.value) {
 		return;
 	}
+	// Same reason as handleQualitySelectionReady: a cancelled run whose stack
+	// was already finishing must not navigate the user into the post-processor.
+	if (jobCancelled) return;
 
 	selectedFile.value = data.blob;
 	stackedFloat32Data.value = data.float32Data || null;
 	stackedImageDimensions.value = (data.width && data.height) ? { width: data.width, height: data.height } : null;
 	isProcessing.value = false;
 	stackInFlight = false;
-	stopStackPing();
-	// getStackJobProps ships last_step + ms_since_start, so we can tell a fast
-	// crop_detected→finished from a long finalization tail. getLogTail() ships
-	// the last ~50 log lines so the admin viewer can back-fill any lines added
-	// between the last ping and the terminal (finished used to ship no logs).
-	const tail = getLogTail();
-	track('stack_finished', { ...getStackJobProps(), ...(tail || {}) });
+	reportStackFinished();
 	navigateTo('/post-processor/');
 }
 
@@ -965,10 +848,11 @@ function handleBatchComplete(data) {
 function handleProcessingStarted() {
 	isProcessing.value = true;
 	stackInFlight = true;
-	lastStackStep = null;
 	track('stack_start', stackStartProps());
 	preloadPostProcessor();
-	startStackPing();
+	stackAbandonedFired = false;  // Fresh job: allow one abandoned event again.
+	jobCancelled = false;
+	startStackJob();
 }
 
 async function handlePostProcessing(data, float32Data = null, width = 0, height = 0) {
@@ -1005,9 +889,7 @@ async function handlePostProcessing(data, float32Data = null, width = 0, height 
 	// handler never emitting the completion event).
 	if (stackInFlight) {
 		stackInFlight = false;
-		stopStackPing();
-		const tail = getLogTail();
-		track('stack_finished', { ...getStackJobProps(), ...(tail || {}) });
+		reportStackFinished();
 	}
 	navigateTo('/post-processor/');
 }
