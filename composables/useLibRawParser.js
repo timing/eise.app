@@ -118,6 +118,26 @@ function serColorIdFromFilters(filters, topMargin, leftMargin) {
  *           'none'   → already full-colour (linear DNG, Foveon) → RGB lane
  *           'mono'   → single-channel sensor, no demosaic needed
  */
+// Nikon's NEFCompression tag (ExifTool Nikon.pm). 13 and 14 are the two High
+// Efficiency modes, which use a licensed codec that this LibRaw build cannot
+// decode: `nikon_he_load_raw()` is compiled into libraw.wasm, but on an HE file
+// `rawImageData()` resolves with NO data rather than throwing, which is where
+// "no sensor data returned" came from.
+//
+// Only the Z 8, Z 9, Z 6III and Zf write these, which is exactly the set of
+// bodies seen failing in analytics - and they also SUCCEED, because their
+// owners shoot Lossless too. The compression mode is the discriminator, not
+// the camera, so this must be read per file and never inferred from the model.
+//
+// Verified with scripts/nef-compression-probe.mjs against three frames from
+// one Z 8 shot 90 seconds apart: NEFCompression 3 yields 45,705,600 samples,
+// 13 and 14 yield nothing.
+const NEF_HIGH_EFFICIENCY = { 13: 'High Efficiency', 14: 'High Efficiency\u2605' };
+
+function nefHighEfficiencyMode(meta) {
+    return NEF_HIGH_EFFICIENCY[Number(meta?.nikon?.NEFCompression)] || null;
+}
+
 export async function probeRawFile(file) {
     return await withLock(async () => {
         const raw = await openFile(file);
@@ -127,6 +147,23 @@ export async function probeRawFile(file) {
         // the short payload yields undefined -> 0 -> FILTERS_NONE, which sent
         // every Bayer camera RAW down the 8-bit RGB lane instead of this one.
         const meta = await raw.metadata(true);
+
+        // Checked here rather than at the first pixel read, because this runs
+        // before the file is routed to a lane and before anything is decoded.
+        // The old failure arrived after the whole sequence had been opened:
+        // one person lost 279 frames to it twice in a row with nothing to act
+        // on. Naming the mode and the way out costs one metadata lookup that
+        // has already happened.
+        const he = nefHighEfficiencyMode(meta);
+        if (he) {
+            throw new UserError(
+                `"${file.name}" is a ${he} NEF, which I can't decode. ` +
+                `Nikon compresses these with a licensed codec that the RAW library doesn't include. ` +
+                `Re-shoot in Lossless or Uncompressed if you can, or convert the files to DNG ` +
+                `with Adobe DNG Converter or Nikon NX Studio first.`
+            );
+        }
+
         const filters = Number(meta?.filters ?? 0);
         const colors = Number(meta?.colors ?? 3);
 
@@ -173,6 +210,20 @@ export function useLibRawParser() {
             // See probeRawFile: the short payload has no filters/colors/levels.
             return await raw.metadata(true);
         });
+
+        // Repeated from probeRawFile because that only ever sees the FIRST file
+        // of a sequence (FileUploader.vue:1611). Someone who shot a burst in
+        // Lossless and one frame in HE would otherwise pass the probe and die
+        // at the pixel read with the old unactionable message.
+        const he = nefHighEfficiencyMode(meta);
+        if (he) {
+            throw new UserError(
+                `"${file.name}" is a ${he} NEF, which I can't decode. ` +
+                `Nikon compresses these with a licensed codec that the RAW library doesn't include. ` +
+                `Re-shoot in Lossless or Uncompressed if you can, or convert the files to DNG ` +
+                `with Adobe DNG Converter or Nikon NX Studio first.`
+            );
+        }
 
         const filters = Number(meta?.filters ?? 0);
         const colors = Number(meta?.colors ?? 3);
