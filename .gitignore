@@ -40,6 +40,11 @@ config/gsc-key.json
 
 # SEO snapshot data (regenerable, potentially large)
 seo-data/
+# SEO reports, changelog and strategy notes. Deliberately untracked: this repo
+# is public and those are competitive/strategic notes, not product. They live
+# in their own private repo cloned to this path, so the seo-report skill's
+# paths (seo/reports, seo/strategy, seo/changelog.md) keep working unchanged.
+seo/
 
 # Screenshot output (regenerable)
 screenshots/
