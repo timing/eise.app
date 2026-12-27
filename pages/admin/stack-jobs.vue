@@ -118,6 +118,11 @@
 					<div class="detail-head">
 						<div>
 							<strong class="mono">{{ detail.job_id }}</strong>
+							<button class="btn-copy" :class="{ copied: copiedJobId === detail.job_id }"
+								@click="copyJobId(detail.job_id)"
+								:title="`Copy ${detail.job_id} to the clipboard`">
+								{{ copiedJobId === detail.job_id ? 'Copied' : 'Copy ID' }}
+							</button>
 							<span :class="'badge badge-' + detail.outcome">{{ detail.outcome }}</span>
 						</div>
 						<div class="detail-meta">
@@ -285,6 +290,31 @@ async function fetchJobs() {
 		jobs.value = body.items || [];
 	} catch (e) { error.value = e.message; }
 	finally { loading.value = false; }
+}
+
+// Copy the job ID so it can be pasted straight into scripts/job-trace.mjs.
+// writeText needs a secure context; the admin is served over HTTPS, but the
+// fallback keeps it working if that ever stops being true.
+const copiedJobId = ref(null);
+let copiedTimer = null;
+
+async function copyJobId(jobId) {
+	if (!jobId) return;
+	try {
+		await navigator.clipboard.writeText(jobId);
+	} catch {
+		const el = document.createElement('textarea');
+		el.value = jobId;
+		el.setAttribute('readonly', '');
+		el.style.position = 'fixed';
+		el.style.opacity = '0';
+		document.body.appendChild(el);
+		el.select();
+		try { document.execCommand('copy'); } finally { el.remove(); }
+	}
+	copiedJobId.value = jobId;
+	clearTimeout(copiedTimer);
+	copiedTimer = setTimeout(() => { copiedJobId.value = null; }, 1500);
 }
 
 async function selectJob(jobId) {
@@ -540,6 +570,13 @@ function formatRel(ms) {
 }
 .detail-head { display: flex; justify-content: space-between; align-items: center; margin: 0 0 10px; gap: 8px; flex-wrap: wrap; }
 .detail-head .badge { margin-left: 8px; }
+.btn-copy {
+	margin-left: 8px; padding: 2px 8px; background: #fff; border: 1px solid #ccc;
+	border-radius: 4px; cursor: pointer; font-size: 11px; color: #555;
+	vertical-align: middle;
+}
+.btn-copy:hover { background: #f3f3f3; }
+.btn-copy.copied { background: #8CCF7E; border-color: #7ABF6E; color: #1b3a16; }
 .detail-meta { color: #666; font-size: 12px; }
 .session-full { color: #888; font-size: 11px; }
 
