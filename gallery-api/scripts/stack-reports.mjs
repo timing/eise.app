@@ -17,15 +17,19 @@
 // see the note on the table in src/db.js.
 //
 // This is where the emails surface. They are not on the admin ratings page,
-// which only reads stack_rating.
+// which only reads stack_rating. They are hidden unless you pass --emails, so
+// that a routine run of this script does not spray reporters' addresses across
+// a terminal or an agent's transcript; the count and the has-one/has-not marker
+// are always shown.
 //
 // Usage:
 //   cd gallery-api
-//   node --env-file=.env scripts/stack-reports.mjs [days=30] [--logs]
+//   node --env-file=.env scripts/stack-reports.mjs [days=30] [--logs] [--emails]
 import { openAnalyticsDb } from './lib/db.mjs';
 
 const args = process.argv.slice(2);
 const showLogs = args.includes('--logs');
+const showEmails = args.includes('--emails');
 const days = Number(args.find(a => !a.startsWith('--')) || 30);
 const since = Date.now() - days * 864e5;
 const { qAll } = openAnalyticsDb();
@@ -77,7 +81,7 @@ for (const r of detected) {
 
 console.log(`\n=== stack_report (bad-stack reports), last ${days}d: ${contacts.length} ===`);
 const withEmail = contacts.filter(c => c.email);
-console.log(`  ${withEmail.length} left an email address`);
+console.log(`  ${withEmail.length} left an email address${withEmail.length && !showEmails ? ' (pass --emails to show them)' : ''}`);
 const byTrigger = new Map(), byCategory = new Map();
 for (const c of contacts) {
   byTrigger.set(c.trigger, (byTrigger.get(c.trigger) || 0) + 1);
@@ -86,7 +90,7 @@ for (const c of contacts) {
 console.log(`  trigger:  ${[...byTrigger].map(([k, v]) => `${k}=${v}`).join('  ') || '(none)'}`);
 console.log(`  category: ${[...byCategory].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v}`).join('  ') || '(none)'}\n`);
 for (const c of contacts) {
-  console.log(`${when(c.ts)}  ${String(c.trigger).padEnd(15)} ${String(c.category).padEnd(11)} ${String(c.jid).padEnd(9)} ${String(c.ft).padEnd(7)} ${c.email || '(no email)'}${c.peak != null ? `  peak=${c.peak}/255` : ''}`);
+  console.log(`${when(c.ts)}  ${String(c.trigger).padEnd(15)} ${String(c.category).padEnd(11)} ${String(c.jid).padEnd(9)} ${String(c.ft).padEnd(7)} ${c.email ? (showEmails ? c.email : '(email withheld)') : '(no email)'}${c.peak != null ? `  peak=${c.peak}/255` : ''}`);
   if (c.image_state === 'sent' && c.image_path) console.log(`      stack: ${c.image_path}`);
   else if (c.image_state && c.image_state !== 'sent') console.log(`      stack: ${c.image_state}`);
   if (c.message) console.log(`      ${String(c.message).replace(/\n/g, '\n      ')}`);
