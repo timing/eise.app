@@ -8,6 +8,7 @@ import { reportError } from '@/composables/useSentryReporting';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { useProcessingState } from '@/composables/useProcessingState';
 import { decodeTIFF } from '@/utils/tiffDecoder.js';
+import { createSizeSpread } from '@/composables/objectSizeSpread';
 
 // Native image formats that browsers can decode directly
 const NATIVE_FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
@@ -378,6 +379,7 @@ export function useImageReader() {
         let skippedFrames = 0;
         let cutOffFrames = 0;
         let oversizedFrames = 0;
+        const sizeSpread = createSizeSpread();
 
         // Memory-efficient approach: don't keep all decoded images in memory
         // - Native formats (PNG, JPEG, etc.): re-read from File on demand
@@ -917,9 +919,13 @@ export function useImageReader() {
                             }
                         }
 
-                        // Check oversized
+                        // Check oversized. The spread is tallied for every frame
+                        // that gets this far, accepted or not, so the summary says
+                        // what the distribution looks like and not just how many
+                        // fell the wrong side of the line.
                         if (cropRegion.medianObjectSize) {
                             const size = Math.max(result.bounds.width, result.bounds.height);
+                            sizeSpread.add(size / cropRegion.medianObjectSize);
                             if (size / cropRegion.medianObjectSize > 1.3) {
                                 oversizedFrames++;
                                 completedFrames++;
@@ -1020,6 +1026,8 @@ export function useImageReader() {
         const skipMsgs = [];
         if (cutOffFrames > 0) skipMsgs.push(`${cutOffFrames} cut-off`);
         if (oversizedFrames > 0) skipMsgs.push(`${oversizedFrames} oversized`);
+        const spreadLine = sizeSpread.summary();
+        if (spreadLine) addLog(spreadLine);
         if (skippedFrames > 0) skipMsgs.push(`${skippedFrames} no-bounds`);
         const skippedMsg = skipMsgs.length > 0 ? ` (${skipMsgs.join(', ')})` : '';
         addLog(`Analyzed ${frameCount} images. Valid: ${allAnalyzedFrames.length || bestFramesForStacking.length}${skippedMsg}`);

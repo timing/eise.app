@@ -7,6 +7,7 @@ import { useComparisonExport } from '@/composables/useComparisonExport';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { useLiteMemoryLimits } from '@/composables/useLiteMemoryLimits';
 import { useWebGpuAnalyzeWorker } from '@/composables/useWebGpuAnalyzeWorker';
+import { createSizeSpread } from '@/composables/objectSizeSpread';
 
 // Bounds smaller than this are edge noise or hot pixels, not a stackable target.
 const MIN_BOUNDS_SIZE = 8;
@@ -1502,6 +1503,7 @@ export function useAviReader() {
         let skippedFrames = 0;
         let cutOffFrames = 0;
         let oversizedFrames = 0;
+        const sizeSpread = createSizeSpread();
 
         // Dynamic batch size - start aggressive, OOM handling will scale back
         const frameBytes = width * height * 16; // Float32 RGBA = 16 bytes/pixel
@@ -1611,9 +1613,11 @@ export function useAviReader() {
                             }
                         }
 
-                        // Check oversized
+                        // Check oversized (see useImageReader for why the spread
+                        // is tallied alongside the count).
                         if (cropRegion.medianObjectSize) {
                             const size = Math.max(gpuResult.bounds.width, gpuResult.bounds.height);
+                            sizeSpread.add(size / cropRegion.medianObjectSize);
                             if (size / cropRegion.medianObjectSize > 1.3) {
                                 oversizedFrames++;
                                 completedFrames++;
@@ -1708,6 +1712,8 @@ export function useAviReader() {
         if (cutOffFrames > 0) skipMsgs.push(`${cutOffFrames} cut-off`);
         if (oversizedFrames > 0) skipMsgs.push(`${oversizedFrames} oversized`);
         if (skippedFrames > 0) skipMsgs.push(`${skippedFrames} decode-failed`);
+        const spreadLine = sizeSpread.summary();
+        if (spreadLine) addLog(spreadLine);
         const skippedMsg = skipMsgs.length > 0 ? ` (${skipMsgs.join(', ')})` : '';
         addLog(`Analyzed ${frameCount} MJPEG frames. Valid: ${allAnalyzedFrames.length || bestFramesForStacking.length}${skippedMsg}`);
 
