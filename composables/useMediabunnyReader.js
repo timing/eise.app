@@ -1373,10 +1373,17 @@ export function useMediabunnyReader() {
 			// error here is downstream of decode, tag as 'analyze' so we can
 			// distinguish it from decoder/copy failures in analytics.
 			const runBatch = async (batch) => {
+				// Timed, because the stall watchdog below measures time since
+				// the last DECODED frame and nothing bumps that while we are in
+				// here. On a full-frame 4K analyze at 4 frames per GPU batch
+				// this is seconds per batch, so a healthy pipeline can trip a
+				// 12s "decoder stalled" on our own work. EISE-Y8.
+				const batchStart = Date.now();
 				try {
 					await processBatch(batch);
-					bumpPass2Batch();
+					bumpPass2Batch(Date.now() - batchStart);
 				} catch (analyzeErr) {
+					bumpPass2Batch(Date.now() - batchStart);
 					throw tagErr(analyzeErr, 'analyze');
 				}
 			};
@@ -1420,9 +1427,31 @@ export function useMediabunnyReader() {
 					if (counters.frame_index > 0 && counters.last_frame_ts) {
 						const stallMs = Date.now() - counters.last_frame_ts;
 						if (stallMs > PASS2_STALL_TIMEOUT_MS) {
-							throw tagErr(new Error(
-								`Decoder stalled: no frame output in ${stallMs}ms (queue=${decoder2.decodeQueueSize}, frames_out=${counters.frame_index}, packets_in=${counters.packet_count})`
+							// How much of the quiet was our own GPU analyze, and
+							// how long ago that analyze finished. `idle` close to
+							// `stallMs` means the decoder really did go quiet;
+							// `idle` near zero means we were busy and the decoder
+							// never got the chance. Logged rather than put in the
+							// message, because every varying number in a message
+							// splits this into another Sentry issue — EISE-Y8, TK,
+							// QH and PE are one bug reported four times.
+							const idleMs = counters.last_batch_end_ts
+								? Date.now() - counters.last_batch_end_ts
+								: null;
+							addLog(`Pass 2 stall detail: quiet=${stallMs}ms, analyze=${counters.batch_ms}ms over ${counters.batch_count} batches, idle_since_analyze=${idleMs == null ? 'n/a' : `${idleMs}ms`}, queue=${decoder2.decodeQueueSize}, frames_out=${counters.frame_index}, packets_in=${counters.packet_count}`);
+							const stallErr = tagErr(new Error(
+								`Decoder stalled: no frame output within the ${PASS2_STALL_TIMEOUT_MS / 1000}s Pass 2 watchdog window`
 							), 'decoder-stall');
+							stallErr.detail = {
+								quiet_ms: stallMs,
+								analyze_ms: counters.batch_ms,
+								analyze_batches: counters.batch_count,
+								idle_since_analyze_ms: idleMs,
+								queue: decoder2.decodeQueueSize,
+								frames_out: counters.frame_index,
+								packets_in: counters.packet_count,
+							};
+							throw stallErr;
 						}
 					}
 					await new Promise(r => setTimeout(r, 5));
@@ -1555,7 +1584,10 @@ export function useMediabunnyReader() {
 			reportError(err, {
 				component: 'useMediabunnyReader',
 				action: 'processVideoFrames',
-				extra: { source: err.source, untagged_source: untagged }
+				// `detail` is set by throw sites that have numbers worth keeping
+				// out of the message, so Sentry groups the failure once instead
+				// of once per millisecond count. See the Pass 2 stall watchdog.
+				extra: { source: err.source, untagged_source: untagged, ...(err.detail || {}) }
 			});
 			// Re-throw so the caller (FileUploader) can decide: fall back to
 			// FFmpeg + fire stack_reader_fallback, or surface the error via

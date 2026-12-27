@@ -53,7 +53,11 @@ const CASES = [
     // one event in the sequence worth a stacktrace.
     [null, 'Stacking GPU uncaptured error: Dispatch workgroup count X (94376) exceeds max compute workgroups per dimension (65535).'],
     [null, 'Worker initialization timed out after 10s'],
+    // Both spellings: the pre-2026-12-27 message with the numbers inline, and
+    // the stable one that replaced it so Sentry stops splitting one stall into
+    // an issue per millisecond count.
     [null, 'Decoder stalled: no frame output in 12020ms (queue=4, frames_out=48, packets_in=55)'],
+    [null, 'Decoder stalled: no frame output within the 12s Pass 2 watchdog window'],
     [null, 'Stacking failed: no valid frames'],
     [null, 'Not initialized'],
     [null, 'Offset is outside the bounds of the DataView'],

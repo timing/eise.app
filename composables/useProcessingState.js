@@ -105,13 +105,26 @@ const batchStartIndex = ref(0); // Initial index for BatchPostProcessor
 // increments don't trigger Vue reactivity. Read once per stack_ping in app.vue
 // so we can pin *which* await is stalling: packet iterator, decoder output
 // callback, backpressure spin, or GPU analyze batch.
-let pass2Counters = { packet_count: 0, frame_index: 0, batch_count: 0, last_frame_ts: 0, decode_queue_size: null };
+// `batch_ms` and `last_batch_end_ts` exist to answer one question the stall
+// watchdog cannot answer on its own: time spent inside our OWN GPU analyze
+// batch counts against `last_frame_ts`, because only decoder output bumps it.
+// A full-frame 4K analyze running 4 frames per batch and a dead decoder both
+// look like "no frame output in 25s". See EISE-Y8.
+const EMPTY_PASS2 = () => ({
+    packet_count: 0, frame_index: 0, batch_count: 0, last_frame_ts: 0,
+    decode_queue_size: null, batch_ms: 0, last_batch_end_ts: 0,
+});
+let pass2Counters = EMPTY_PASS2();
 export function resetPass2Counters() {
-    pass2Counters = { packet_count: 0, frame_index: 0, batch_count: 0, last_frame_ts: 0, decode_queue_size: null };
+    pass2Counters = EMPTY_PASS2();
 }
 export function bumpPass2Packet() { pass2Counters.packet_count++; }
 export function bumpPass2Frame() { pass2Counters.frame_index++; pass2Counters.last_frame_ts = Date.now(); }
-export function bumpPass2Batch() { pass2Counters.batch_count++; }
+export function bumpPass2Batch(ms = 0) {
+    pass2Counters.batch_count++;
+    pass2Counters.batch_ms += Math.max(0, Math.round(ms));
+    pass2Counters.last_batch_end_ts = Date.now();
+}
 export function setPass2QueueSize(n) { pass2Counters.decode_queue_size = n; }
 export function getPass2Counters() { return { ...pass2Counters }; }
 
@@ -448,6 +461,9 @@ export function useProcessingState() {
                 snap.pass2_batches = c.batch_count;
                 if (c.decode_queue_size != null) snap.pass2_queue = c.decode_queue_size;
                 if (c.last_frame_ts) snap.pass2_ms_since_frame = now - c.last_frame_ts;
+                // Cumulative GPU analyze time. Read next to pass2_ms_since_frame:
+                // if the two move together the pipeline is slow, not stalled.
+                if (c.batch_ms) snap.pass2_batch_ms = c.batch_ms;
             }
         }
         return snap;
