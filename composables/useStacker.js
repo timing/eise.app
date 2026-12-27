@@ -485,14 +485,48 @@ export function useStacker() {
         addLog(apLocalizabilitySummary());
         if (!applied) {
             addLog(`no displacement applied - alignment did not lock on`);
+            // Still beacon it. A run where nothing locked on is the most
+            // interesting case of all, and returning early used to make it the
+            // one case that reported nothing.
+            emit('stack-step', 'stack_warp', {
+                warp_ncc: Number((warpStats.sumQuality / total).toFixed(2)),
+                warp_dropped_pct: Number(pct(dropped, total)),
+                warp_meas: total,
+                warp_locked_on: false,
+                ap_kept: numAPs,
+                ap_total: apGridTotal || null,
+                ap_patch: g?.patchSize ?? null,
+                ap_radius: searchRadius,
+            });
             return;
         }
         const meanWarp = warpStats.sumLength / applied;
         addLog(`applied ${applied.toLocaleString()}, mean ${meanWarp.toFixed(2)}px, vector (${(warpStats.sumDx / applied).toFixed(2)}, ${(warpStats.sumDy / applied).toFixed(2)}), capped ${pct(capped, applied)}%`);
+        let disagreePct = null;
         if (warpStats.residualCount) {
             const meanResidual = warpStats.residualSum / warpStats.residualCount;
+            disagreePct = Number(pct(meanResidual, meanWarp));
             addLog(`disagree ${meanResidual.toFixed(2)}px = ${pct(meanResidual, meanWarp)}% (0 smooth / 110 noise)`);
         }
+
+        // One beacon per stack carrying the same figures as the block above.
+        // `disagree` is the one that matters: it is the only number that says
+        // whether the warp field was a field or noise, and until now it lived
+        // only in a log line that had to be grepped out of ping payloads.
+        emit('stack-step', 'stack_warp', {
+            warp_ncc: Number((warpStats.sumQuality / total).toFixed(2)),
+            warp_dropped_pct: Number(pct(dropped, total)),
+            warp_capped_pct: Number(pct(capped, applied)),
+            warp_mean_px: Number(meanWarp.toFixed(2)),
+            warp_disagree_pct: disagreePct,
+            warp_meas: total,
+            ap_kept: numAPs,
+            ap_total: apGridTotal || null,
+            ap_span_x: g?.spanX ?? null,
+            ap_span_y: g?.spanY ?? null,
+            ap_patch: g?.patchSize ?? null,
+            ap_radius: searchRadius,
+        });
 
         let lastBin = histogram.length - 1;
         while (lastBin > 0 && histogram[lastBin] === 0) lastBin--;
@@ -741,12 +775,18 @@ export function useStacker() {
         // the AP checker, having seen the grid. There is no separate "auto"
         // switch: a setting that silently disables another setting, with
         // neither showing its consequence, is worse than no setting at all.
+        lastAutoSizing = null;
         if (override) {
             addLog(`AP sizing: manual override, patch ${patchSize}px`);
         } else if (refGray) {
             const auto = autoAlignmentGeometry(refGray, width, height, surfaceMode);
             if (auto) {
                 patchSize = auto.patchSize;
+                lastAutoSizing = {
+                    belowBar: auto.trackable === false,
+                    share: auto.share != null ? Math.round(auto.share * 100) : null,
+                    target: auto.target != null ? Math.round(auto.target) : null,
+                };
                 addLog(`AP sizing (${auto.basis}): patch ${patchSize}px, search radius ${searchRadius}px`);
             } else {
                 addLog(`AP sizing: could not measure a target, using patch ${patchSize}px`);
@@ -950,6 +990,44 @@ export function useStacker() {
     // the two move in opposite directions and the net AP count is not something
     // you can predict from the patch size alone.
     let apGridTotal = 0;
+
+    // What the alignment grid actually came out as, kept for the
+    // stack_ap_grid_built beacon. Module-level for the same reason apGridTotal
+    // is: two near-identical prep paths build the grid and two separate call
+    // sites emit the step, and threading an extra return value through both
+    // would touch more code than it is worth.
+    //
+    // These exist because the numbers that diagnosed both December bad-stack
+    // reports - how many points survived, how far they spanned, and whether
+    // auto sizing met its own trackability bar - were only ever in free-text
+    // log lines. Counting them meant grepping ping logs, which is no way to
+    // tell whether a fix worked.
+    let lastApStats = null;
+
+    function recordApStats(activeAPs, gridAPs, filtered, patchSize, searchRadius, spacing) {
+        const geom = apGeometry(activeAPs, patchSize, spacing);
+        lastApStats = {
+            ap_kept: activeAPs?.length || 0,
+            ap_total: gridAPs?.length || 0,
+            ap_patch: patchSize,
+            ap_radius: searchRadius,
+            ap_spacing: spacing || null,
+            ap_span_x: geom?.spanX ?? null,
+            ap_span_y: geom?.spanY ?? null,
+            // Rounded: the exact float is noise, the magnitude is the signal.
+            ap_best_track: filtered?.bestTrackScore != null
+                ? Math.round(filtered.bestTrackScore) : null,
+            // Set by createAPGrid when auto sizing ran; null when it did not.
+            ap_below_bar: lastAutoSizing ? lastAutoSizing.belowBar : null,
+            ap_probe_share: lastAutoSizing ? lastAutoSizing.share : null,
+            ap_target_px: lastAutoSizing ? lastAutoSizing.target : null,
+        };
+    }
+
+    // Filled by createAPGrid so recordApStats can report whether the patch size
+    // was measured or settled for. Reset each time so a second stack in the
+    // same session cannot inherit the first one's basis.
+    let lastAutoSizing = null;
     const MAX_APS_FOR_LOCALIZABILITY = 5000;
     function measureApLocalizability(alignmentPoints, refGray, width, height, patchSize) {
         apLocalizability = null;
@@ -1195,6 +1273,10 @@ export function useStacker() {
                 patchSize: picked ? even(picked.patchSize, 16, 256) : even(minDim / 12, 24, 256),
                 searchRadius: SURFACE_SEARCH_RADIUS,
                 trackable: picked ? picked.measured : true,
+                // Same two numbers the basis string already formats, kept
+                // separately so the beacon does not have to parse prose.
+                share: picked ? picked.share : null,
+                target: minDim,
                 basis: picked
                     ? `surface, frame ${minDim}px, ${(picked.share * 100).toFixed(0)}% of probes trackable at ${picked.patchSize}px${picked.measured ? '' : ' (below bar)'}`
                     : `surface, frame ${minDim}px`,
@@ -1233,6 +1315,8 @@ export function useStacker() {
             patchSize,
             searchRadius: PLANETARY_SEARCH_RADIUS,
             trackable: chosen ? chosen.measured : true,
+            share: chosen ? chosen.share : null,
+            target: diameter,
             basis: chosen
                 ? `target ${diameter}px, ${(chosen.share * 100).toFixed(0)}% of probes trackable at ${chosen.patchSize}px${chosen.measured ? '' : ' (below bar)'}`
                 : `target ${diameter}px`,
@@ -1534,6 +1618,7 @@ export function useStacker() {
         const filtered = filterAPsByQuality(alignmentPoints, refGrayData, width, height, patchSize, 0.02, 5);
         const activeAPs = filtered.points.length > 0 ? filtered.points : alignmentPoints;
         apGridTotal = alignmentPoints.length;
+        recordApStats(activeAPs, alignmentPoints, filtered, patchSize, searchRadius, spacing);
         if (nudged || slid) {
             const parts = [];
             if (nudged) parts.push(`${nudged} moved onto the subject`);
@@ -1574,6 +1659,7 @@ export function useStacker() {
         const filtered = filterAPsByQuality(alignmentPoints, refGrayData, width, height, patchSize, 0.02, 5);
         const activeAPs = filtered.points.length > 0 ? filtered.points : alignmentPoints;
         apGridTotal = alignmentPoints.length;
+        recordApStats(activeAPs, alignmentPoints, filtered, patchSize, searchRadius, spacing);
         if (nudged || slid) {
             const parts = [];
             if (nudged) parts.push(`${nudged} moved onto the subject`);
@@ -1912,7 +1998,7 @@ export function useStacker() {
             addLog(`Alignment prepared: ${alignmentPoints.length} APs`);
             // G3 checkpoint: AP grid ready. In pipelined mode template-matching
             // interleaves with accumulation so there's no separate "matched" step.
-            emit('stack-step', 'stack_ap_grid_built');
+            emit('stack-step', 'stack_ap_grid_built', lastApStats || undefined);
 
             // Calculate reference brightness for normalization
             // calcMeanBrightness returns 0-255 scale for both formats
@@ -2449,7 +2535,7 @@ export function useStacker() {
             const { alignmentPoints, refGrayData, patchSize, searchRadius, localWarp } = alignmentData;
             addLog(`Alignment prepared: ${alignmentPoints.length} APs, reference frame ${refIndex}`);
             // G3 checkpoint: AP grid ready.
-            emit('stack-step', 'stack_ap_grid_built');
+            emit('stack-step', 'stack_ap_grid_built', lastApStats || undefined);
 
             // Step 3: Run template matching on GPU in batches
             emit('set-caption', 'GPU template matching...');
