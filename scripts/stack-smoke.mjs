@@ -79,7 +79,7 @@ const page = await browser.newPage();
 page.on('console', (m) => {
     const t = m.text();
     if (m.type() === 'error') console.log('  [page error]', t.slice(0, 200));
-    else if (/Reader|reader|stacking|Stack|fallback|mediabunny|ffmpeg|analyzeBatch: bitDepth/i.test(t)) console.log('  [page]', t.slice(0, 160));
+    else if (/Reader|reader|stacking|Stack|fallback|mediabunny|ffmpeg|analyzeBatch: bitDepth|LibRaw/i.test(t)) console.log('  [page]', t.slice(0, 160));
 });
 page.on('pageerror', (e) => console.log('  [page exception]', e.message));
 page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await d.dismiss(); });

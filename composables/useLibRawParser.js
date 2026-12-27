@@ -196,6 +196,16 @@ export function useLibRawParser() {
     let colorID = null;
     let bayerPattern = null;
     let blackLevel = 0;
+    // Per-CFA-phase black, measured off the RAW mosaic before white balance.
+    // Null until measured, in which case blackLevel applies to every phase.
+    //
+    // Subtracting black and applying WB do not commute. The gains differ per
+    // channel, so a pedestal left in place is scaled per channel, and what
+    // survives IS a colour cast: on an Olympus ORF, which LibRaw reports as
+    // black=0 while the mosaic floors at 253, the leftover is R +94 / G 0 /
+    // B +127, i.e. purple. One global black cannot remove it after the fact,
+    // because by then the phases no longer share a floor.
+    let blackPhase = null;
     let scaleFactor = 1;
     let cfaKind = 'bayer';
     let levelsNeedMeasuring = false;
@@ -416,7 +426,10 @@ export function useLibRawParser() {
      * border used for black-level calibration; feeding that to the debayer
      * would offset every alignment point.
      */
-    async function readFrameRaw() {
+    async function readFrameRaw({ undeveloped = false } = {}) {
+        // `undeveloped` returns the mosaic exactly as the sensor read it: no
+        // black subtracted, no white balance. doMeasureLevels needs that,
+        // because the black it is looking for only exists before WB.
         const { data, raw_width, top_margin, left_margin, width: visW, height: visH } =
             await withLock(async () => {
                 const raw = await openFile(file);
@@ -445,7 +458,17 @@ export function useLibRawParser() {
         const top = top_margin || 0;
         const left = left_margin || 0;
 
-        if (wbGain) {
+        // Per-phase black when it has been measured, otherwise the single
+        // level LibRaw reported.
+        const blk = blackPhase || [blackLevel, blackLevel, blackLevel, blackLevel];
+
+        if (undeveloped) {
+            for (let y = 0; y < outH; y++) {
+                const srcRow = (y + top) * rawW + left;
+                const dstRow = y * outW;
+                for (let x = 0; x < outW; x++) out[dstRow + x] = data[srcRow + x];
+            }
+        } else if (wbGain) {
             // Per-CFA-phase gain, all <= 1, so this can never clip. Kept as a
             // separate loop so files with no white balance to apply pay
             // nothing: this runs over every sensor pixel on the main thread.
@@ -454,16 +477,18 @@ export function useLibRawParser() {
                 const dstRow = y * outW;
                 const gRow = (y & 1) << 1;
                 for (let x = 0; x < outW; x++) {
-                    const v = data[srcRow + x] - blackLevel;
-                    out[dstRow + x] = v > 0 ? v * wbGain[gRow + (x & 1)] : 0;
+                    const phase = gRow + (x & 1);
+                    const v = data[srcRow + x] - blk[phase];
+                    out[dstRow + x] = v > 0 ? v * wbGain[phase] : 0;
                 }
             }
         } else {
             for (let y = 0; y < outH; y++) {
                 const srcRow = (y + top) * rawW + left;
                 const dstRow = y * outW;
+                const gRow = (y & 1) << 1;
                 for (let x = 0; x < outW; x++) {
-                    const v = data[srcRow + x] - blackLevel;
+                    const v = data[srcRow + x] - blk[gRow + (x & 1)];
                     out[dstRow + x] = v > 0 ? v : 0;
                 }
             }
@@ -518,41 +543,83 @@ export function useLibRawParser() {
     }
 
     async function doMeasureLevels() {
-        // readFrameRaw already subtracts the current blackLevel, so measure
-        // with it at zero and fold the result in afterwards.
-        const priorBlack = blackLevel;
-        blackLevel = 0;
+        // Measure on the UNDEVELOPED mosaic: no black subtracted, no white
+        // balance. The black we are looking for only exists there. Once WB has
+        // run, each phase sits on its own scaled pedestal and no single number
+        // can take them all back to zero — which is the purple-Moon bug, see
+        // the blackPhase comment at the top.
         let u16;
         try {
-            u16 = new Uint16Array(await readFrameRaw());
+            u16 = new Uint16Array(await readFrameRaw({ undeveloped: true }));
         } catch {
             // Deliberately NOT marking this measured. A transient decode
             // failure used to latch the flag permanently, leaving the file
             // unnormalised at ~3% of full scale for the rest of the session —
             // the exact black-stack condition this function exists to stop.
-            blackLevel = priorBlack;
             return;
         }
-
-        // Full scan, no subsampling: the white point counts individual samples
-        // from the top, so skipping any of them moves it.
-        const hist = new Uint32Array(CONTAINER_MAX + 1);
-        for (let i = 0; i < u16.length; i++) hist[u16[i]]++;
         const n = u16.length;
-        if (!n) { blackLevel = priorBlack; return; }
+        if (!n || !width || !height) return;
 
-        let acc = 0, black = 0;
-        const blackTarget = n * BLACK_PERCENTILE;
-        for (let v = 0; v <= CONTAINER_MAX; v++) { acc += hist[v]; if (acc >= blackTarget) { black = v; break; } }
+        // One histogram per CFA phase. Phase is (x & 1) + 2 * (y & 1) in
+        // VISIBLE coordinates, the same indexing wbGain uses, so the margins
+        // are already folded in by the crop readFrameRaw did.
+        const hists = [
+            new Uint32Array(CONTAINER_MAX + 1), new Uint32Array(CONTAINER_MAX + 1),
+            new Uint32Array(CONTAINER_MAX + 1), new Uint32Array(CONTAINER_MAX + 1),
+        ];
+        const counts = [0, 0, 0, 0];
+        for (let y = 0; y < height; y++) {
+            const row = y * width;
+            const base = (y & 1) << 1;
+            for (let x = 0; x < width; x++) {
+                const p = base + (x & 1);
+                hists[p][u16[row + x]]++;
+                counts[p]++;
+            }
+        }
 
-        acc = 0;
-        let white = CONTAINER_MAX;
-        for (let v = CONTAINER_MAX; v >= 0; v--) { acc += hist[v]; if (acc >= WHITE_RANK_FROM_TOP) { white = v; break; } }
-        if (!(white > black)) { blackLevel = priorBlack; return; }
+        // Black per phase, at a low percentile rather than the floor so one
+        // dead pixel cannot set it. Never below what LibRaw reported: this
+        // fills in what it left out, it does not overrule it.
+        const phaseBlack = new Float64Array(4);
+        for (let p = 0; p < 4; p++) {
+            if (!counts[p]) { phaseBlack[p] = blackLevel; continue; }
+            const target = counts[p] * BLACK_PERCENTILE;
+            let acc = 0, v = 0;
+            for (; v <= CONTAINER_MAX; v++) { acc += hists[p][v]; if (acc >= target) break; }
+            phaseBlack[p] = Math.max(blackLevel, Math.min(v, CONTAINER_MAX));
+        }
 
-        // Never weaken what LibRaw told us, only fill in what it did not.
-        blackLevel = Math.max(priorBlack, black);
-        scaleFactor = Math.min(MAX_DERIVED_STRETCH, CONTAINER_MAX / (white - blackLevel));
+        // The white point has to describe the data the pipeline will actually
+        // see, i.e. after black and WB. Rather than decode a second time, map
+        // each phase's histogram through its own black and gain. The mapping
+        // is monotonic per phase, so the merged counts are exact.
+        const gains = wbGain || [1, 1, 1, 1];
+        const balanced = new Uint32Array(CONTAINER_MAX + 1);
+        for (let p = 0; p < 4; p++) {
+            const black = phaseBlack[p];
+            const gain = gains[p];
+            const h = hists[p];
+            for (let v = 0; v <= CONTAINER_MAX; v++) {
+                const c = h[v];
+                if (!c) continue;
+                const d = v - black;
+                const bv = d > 0 ? Math.min(CONTAINER_MAX, Math.round(d * gain)) : 0;
+                balanced[bv] += c;
+            }
+        }
+
+        // White point is the Nth brightest sample, not a percentile. See the
+        // WHITE_RANK_FROM_TOP comment above for why.
+        let acc = 0, white = CONTAINER_MAX;
+        for (let v = CONTAINER_MAX; v >= 0; v--) { acc += balanced[v]; if (acc >= WHITE_RANK_FROM_TOP) { white = v; break; } }
+        if (!(white > 0)) return;
+
+        blackPhase = phaseBlack;
+        // Black is already gone by the time scaleFactor is applied, so the
+        // stretch runs from zero, not from white - black.
+        scaleFactor = Math.min(MAX_DERIVED_STRETCH, CONTAINER_MAX / white);
         levelsMeasured = true;   // only now: every early return above is a retry
 
         // State what the whole pipeline will actually be working with. Crop
@@ -561,27 +628,39 @@ export function useLibRawParser() {
         // scale every one of them is scoring noise — and silently. One line
         // here replaces guessing at the far end of the pipeline.
         let acc2 = 0, median = 0;
-        for (let v = 0; v <= CONTAINER_MAX; v++) { acc2 += hist[v]; if (acc2 >= n / 2) { median = v; break; } }
-        const after = (v) => Math.round(Math.max(0, v - blackLevel) * scaleFactor);
+        for (let v = 0; v <= CONTAINER_MAX; v++) { acc2 += balanced[v]; if (acc2 >= n / 2) { median = v; break; } }
+        const after = (v) => Math.round(Math.max(0, v) * scaleFactor);
         const pct = (v) => `${((100 * after(v)) / CONTAINER_MAX).toFixed(1)}%`;
+        const spread = Math.max(...phaseBlack) - Math.min(...phaseBlack);
         console.log(
-            `[LibRaw] levels measured for ${file?.name}: black=${blackLevel} white=${white} scale=${scaleFactor.toFixed(2)}x` +
+            `[LibRaw] levels measured for ${file?.name}: black per phase [${Array.from(phaseBlack).map(v => v.toFixed(0)).join(', ')}]` +
+            ` white=${white} scale=${scaleFactor.toFixed(2)}x` +
             ` | median ${median}->${after(median)} (${pct(median)}), white point -> 100%`
         );
+        if (spread > 2 && wbGain) {
+            // Worth saying out loud: this is the gap that used to become a cast.
+            console.log(`[LibRaw] phase black spread is ${spread.toFixed(0)} counts — removed before white balance, so it cannot tint the result.`);
+        }
         if (after(median) > CONTAINER_MAX * 0.5) {
             console.warn(`[LibRaw] median lands at ${pct(median)} of full scale — the frame is mostly subject, or the black point is too low.`);
         }
     }
 
-    // Lets a sequence share one measurement, so frames of the same take are
-    // never scaled differently from each other.
     function getLevels() {
-        return { blackLevel, scaleFactor, measured: levelsMeasured || !levelsNeedMeasuring };
+        return {
+            blackLevel,
+            // Copied, not handed over: the receiving parser must not be able to
+            // mutate the measuring parser's array.
+            blackPhase: blackPhase ? Array.from(blackPhase) : null,
+            scaleFactor,
+            measured: levelsMeasured || !levelsNeedMeasuring,
+        };
     }
 
     function setLevels(levels) {
         if (!levels) return;
         blackLevel = levels.blackLevel;
+        blackPhase = levels.blackPhase ? Float64Array.from(levels.blackPhase) : null;
         scaleFactor = levels.scaleFactor;
         levelsMeasured = true;
     }
