@@ -57,6 +57,12 @@ cut_clip "$WORK/mjpeg-edge.avi" "$MJPEG_AVI" 80 || true
 if [ -f "$MARS_SER" ] && [ ! -f "$WORK/mars.ser" ]; then
     node scripts/ser-trim.mjs "$MARS_SER" "$WORK/mars.ser" 150 --spread >/dev/null || true
 fi
+# SER's timestamp trailer used to be counted as frames, inventing one made of
+# int64 counters that scored top on Tenengrad and led the quality selector.
+# It only appears once the trailer exceeds one frame - above frameSize/8 frames
+# - so the smallest file that showed it in the wild was 1.4GB. At 100x100 the
+# threshold is 1250 frames, so this reproduces it in 13MB.
+[ -f "$WORK/phantom.ser" ] || node scripts/ser-synth.mjs "$WORK/phantom.ser" 1400 100 >/dev/null || true
 cp -n "$WORK/rawA.avi" "$WORK/UPPERCASE.AVI" 2>/dev/null
 cp -n "$PNG" "$WORK/img1.png" 2>/dev/null
 cp -n "$PNG" "$WORK/img2.png" 2>/dev/null
@@ -117,6 +123,10 @@ CASES=(
     # nothing about whether the output is striped; this case exists to catch a
     # change that turns the quality defect into a hard failure, and to hold the
     # file in the sweep so a future fix has somewhere to prove itself.
+    # Guards the SER frame-count fix. A regression reinstates a frame of
+    # timestamps at the head of the ranking, so this is about the frame count
+    # being right, not about the stack looking good.
+    "ser-timestamp-trailer|post-processor||$WORK/phantom.ser"
     "mars-ser|post-processor||$WORK/mars.ser"
     "mars-ser-large-margin|post-processor|--crop-margin 55|$WORK/mars.ser"
     "single-mp4|post-processor||$MP4"

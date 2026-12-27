@@ -231,7 +231,43 @@ export function detectActualBitDepth(header, fileSize) {
  * @returns {Object} Object with validation info
  */
 export function validateFrameCount(header, fileSize, frameSize) {
-    const actualFrameCount = Math.floor((fileSize - SER_HEADER_SIZE) / frameSize);
+    const payload = fileSize - SER_HEADER_SIZE;
+    const headerCount = header.frameCount;
+
+    // SER ends with an OPTIONAL trailer of one int64 timestamp per frame. It is
+    // not pixel data, and dividing the whole payload by frameSize counts it as
+    // frames.
+    //
+    // On a long capture that invents a whole extra frame. A 14124-frame
+    // 324x318 Mars capture carries a 112,992-byte trailer against a 103,032-
+    // byte frame, so this reported 14125 frames and overrode a header that was
+    // correct. Reading that 14125th frame seeks exactly to the first timestamp
+    // and returns 103,032 bytes of monotonically increasing int64 counters.
+    // Interpreted as a Bayer mosaic that is regular vertical striping, and
+    // because noise is all gradient it scored top on Tenengrad - so it arrived
+    // at the head of the quality selector and went into the stack at high
+    // weight.
+    //
+    // It only bites above frameSize/8 frames (12,879 here), which is why short
+    // captures never showed it.
+    //
+    // So: if the header's count explains the file exactly, with either no
+    // trailer or one timestamp per frame, the header is right and there is
+    // nothing to correct.
+    if (headerCount > 0) {
+        const trailing = payload - headerCount * frameSize;
+        if (trailing === 0 || trailing === headerCount * 8) {
+            return { corrected: false, actualCount: headerCount };
+        }
+    }
+
+    // The header does not explain the file, which is what this function exists
+    // for. Prefer whichever layout the size explains exactly before falling
+    // back to the plain division.
+    const plain = Math.floor(payload / frameSize);
+    const withTrailer = Math.floor(payload / (frameSize + 8));
+    const explains = (n) => n > 0 && (payload === n * frameSize || payload === n * (frameSize + 8));
+    const actualFrameCount = explains(plain) ? plain : (explains(withTrailer) ? withTrailer : plain);
 
     if (actualFrameCount !== header.frameCount) {
         const originalCount = header.frameCount;
