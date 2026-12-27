@@ -40,7 +40,7 @@
 				<div class="preview-head">
 					<div class="preview-title">
 						<span class="preview-eyebrow">{{ isPlaying ? 'Playing' : 'Preview' }}</span>
-						<span class="preview-frame-no">Frame #{{ previewFrameIndex + 1 }}</span>
+						<span class="preview-frame-no">Frame {{ sourceFrameLabel }}</span>
 					</div>
 					<span class="verdict" :class="{ included: previewFrameIndex < selectedCount }">
 						{{ previewFrameIndex < selectedCount ? 'Included in stack' : 'Excluded — below threshold' }}
@@ -121,6 +121,17 @@ const percentageText = computed(() => {
 });
 
 // Sharpness at the top of the sorted list and at the cut, shown under the graph.
+// The slider walks frames in SHARPNESS order, so its position is a rank, not a
+// frame number. Labelling it "Frame #1" made the sharpest frame look like the
+// first frame of the capture, and since which frame is sharpest changes with
+// every run, the same label showed different footage each time - which is a
+// miserable thing to debug against. The Rank stat below already carries the
+// position; this shows where the frame actually came from.
+const sourceFrameLabel = computed(() => {
+	const idx = previewFrame.value?.index;
+	return Number.isInteger(idx) ? `#${idx + 1}` : `#${previewFrameIndex.value + 1} (rank)`;
+});
+
 const bestScoreText = computed(() => sortedFrames.value[0]?.sharpness?.toFixed(1) ?? '-');
 const cutScoreText = computed(() => sortedFrames.value[selectedCount.value - 1]?.sharpness?.toFixed(1) ?? '-');
 
