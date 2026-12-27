@@ -968,6 +968,11 @@ struct Params {
     height: u32,
     batchSize: u32,
     inputSize: u32,  // Total pixels per frame
+    // X extent of the dispatch. The reduction spills into Z once the frame
+    // needs more than maxComputeWorkgroupsPerDimension workgroups, so the
+    // linear chunk index has to be rebuilt from x and z. See reductionDispatch
+    // in gpu/helpers.js.
+    dispatchWidth: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -985,9 +990,13 @@ fn main(
     let frameIdx = wid.y;
     let localIdx = lid.x;
     let pixelsPerWorkgroup = 256u;
-    let startPixel = wid.x * pixelsPerWorkgroup + localIdx;
+    let chunk = wid.x + wid.z * params.dispatchWidth;
+    let startPixel = chunk * pixelsPerWorkgroup + localIdx;
+    let numWorkgroups = (params.inputSize + 255u) / 256u;
 
-    if (frameIdx >= params.batchSize) {
+    // Both bail-outs are uniform across the workgroup (wid is the same for
+    // every thread in it), so no thread can skip a barrier the others reach.
+    if (frameIdx >= params.batchSize || chunk >= numWorkgroups) {
         return;
     }
 
@@ -1011,9 +1020,7 @@ fn main(
 
     // Write partial result
     if (localIdx == 0u) {
-        // Calculate actual number of workgroups based on input size
-        let numWorkgroups = (params.inputSize + 255u) / 256u;
-        results[frameIdx * numWorkgroups + wid.x] = sharedTenengrad[0];
+        results[frameIdx * numWorkgroups + chunk] = sharedTenengrad[0];
     }
 }
 `;
@@ -1148,7 +1155,12 @@ struct Params {
     width: u32,
     height: u32,
     batchSize: u32,
-    inputSize: u32,
+    inputSize: u32,  // Total pixels per frame
+    // X extent of the dispatch. The reduction spills into Z once the frame
+    // needs more than maxComputeWorkgroupsPerDimension workgroups, so the
+    // linear chunk index has to be rebuilt from x and z. See reductionDispatch
+    // in gpu/helpers.js.
+    dispatchWidth: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1165,9 +1177,11 @@ fn main(
 ) {
     let frameIdx = wid.y;
     let localIdx = lid.x;
-    let startPixel = wid.x * 256u + localIdx;
+    let chunk = wid.x + wid.z * params.dispatchWidth;
+    let startPixel = chunk * 256u + localIdx;
+    let numWorkgroups = (params.inputSize + 255u) / 256u;
 
-    if (frameIdx >= params.batchSize) {
+    if (frameIdx >= params.batchSize || chunk >= numWorkgroups) {
         return;
     }
 
@@ -1203,8 +1217,7 @@ fn main(
 
     // Write partial results
     if (localIdx == 0u) {
-        let numWorkgroups = (params.inputSize + 255u) / 256u;
-        let resultIdx = (frameIdx * numWorkgroups + wid.x) * 4u;
+        let resultIdx = (frameIdx * numWorkgroups + chunk) * 4u;
         results[resultIdx + 0u] = sharedBounds[0u];
         results[resultIdx + 1u] = sharedBounds[1u];
         results[resultIdx + 2u] = sharedBounds[2u];
@@ -1322,7 +1335,12 @@ struct Params {
     width: u32,
     height: u32,
     batchSize: u32,
-    inputSize: u32,
+    inputSize: u32,  // Total pixels per frame
+    // X extent of the dispatch. The reduction spills into Z once the frame
+    // needs more than maxComputeWorkgroupsPerDimension workgroups, so the
+    // linear chunk index has to be rebuilt from x and z. See reductionDispatch
+    // in gpu/helpers.js.
+    dispatchWidth: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1339,9 +1357,11 @@ fn main(
 ) {
     let frameIdx = wid.y;
     let localIdx = lid.x;
-    let startPixel = wid.x * 256u + localIdx;
+    let chunk = wid.x + wid.z * params.dispatchWidth;
+    let startPixel = chunk * 256u + localIdx;
+    let numWorkgroups = (params.inputSize + 255u) / 256u;
 
-    if (frameIdx >= params.batchSize) {
+    if (frameIdx >= params.batchSize || chunk >= numWorkgroups) {
         return;
     }
 
@@ -1367,8 +1387,7 @@ fn main(
 
     // Write partial results
     if (localIdx == 0u) {
-        let numWorkgroups = (params.inputSize + 255u) / 256u;
-        let resultIdx = (frameIdx * numWorkgroups + wid.x) * 6u;
+        let resultIdx = (frameIdx * numWorkgroups + chunk) * 6u;
         for (var m = 0u; m < 6u; m++) {
             results[resultIdx + m] = sharedData[m];
         }

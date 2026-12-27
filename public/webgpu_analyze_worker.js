@@ -29,7 +29,8 @@ import {
     createBindGroup,
     addComputePass,
     imageWorkgroups,
-    reductionWorkgroups,
+    reductionDispatch,
+    MAX_WORKGROUPS_PER_DIMENSION,
     createPipeline,
     storageBuffer,
     uniformBuffer,
@@ -562,6 +563,18 @@ async function init() {
         self.postMessage({ type: 'log', level: 'error', message: `WebGPU validation error: ${msg}` });
     };
 
+    // The handler above reports; it does not stop anything. That is the gap
+    // that let job 011qlq02 finish "successfully" on a frame the GPU never
+    // measured: an over-wide reduction dispatch invalidated the encoder, the
+    // submit was dropped, and the readback came back as zeros, which every
+    // consumer downstream read as a legitimately black frame — no crop, no
+    // per-frame centre, sharpness 0, errors=0 in telemetry.
+    //
+    // withGpuValidation closes it. An error scope captures the same failures
+    // and hands them back as a value, so the batch can throw instead of
+    // returning measurements it never made. Scoped errors no longer reach
+    // onuncapturederror, which is the point: they are handled now.
+
     // Handle GPU device lost (tab suspended, driver crash, etc.)
     device.lost.then(async (info) => {
         console.error('WebGPU device lost:', info.message);
@@ -706,9 +719,53 @@ function calcPerFrameBufferBytes(width, height, bitDepth = 8) {
  * maxBufferSize of 2-4GB. Take the smaller of the two, because a buffer has to
  * satisfy both. Falls back to the WebGPU spec floors when there is no device.
  */
+/**
+ * Run GPU work under a validation error scope and throw if it reports one.
+ *
+ * Zeros are indistinguishable from a black frame, so silence is the one thing
+ * this must never do. Anything the scope catches is a bug in our dispatch or
+ * allocation sizing, not something the user can act on, so the message names
+ * the operation and lets it surface as an analyze-error.
+ */
+async function withGpuValidation(label, fn) {
+    // Pin the device: a device-lost recovery mid-call swaps the module-level
+    // one, and popping a scope on a device that never had it pushed is itself
+    // an error. If this device is gone by the end, its scope died with it.
+    const d = device;
+    if (!d) return fn();
+    d.pushErrorScope('validation');
+    let popped = false;
+    try {
+        const out = await fn();
+        popped = true;
+        const err = await d.popErrorScope();
+        if (err) {
+            throw new Error(`GPU validation failed during ${label}: ${err.message}`);
+        }
+        return out;
+    } finally {
+        // An exception from fn() leaves the scope open; drain it so the stack
+        // does not grow a stale entry that swallows a later batch's error.
+        if (!popped) {
+            try { d.popErrorScope().catch(() => {}); } catch { /* device gone */ }
+        }
+    }
+}
+
 function analyzeBindingLimitBytes() {
     if (!device) return 128 * 1024 * 1024;
     return Math.min(device.limits.maxBufferSize, device.limits.maxStorageBufferBindingSize);
+}
+
+/**
+ * The per-dimension workgroup cap. Worth keeping separate from the buffer
+ * limits above, because it behaves in the opposite way: a desktop reports huge
+ * buffer limits and the SAME 65535 here, so the roomier the GPU, the less the
+ * analysis downscale engages and the more likely a big frame is to overrun this
+ * instead. See reductionDispatch in gpu/helpers.js.
+ */
+function maxWorkgroupsPerDimension() {
+    return device?.limits?.maxComputeWorkgroupsPerDimension || MAX_WORKGROUPS_PER_DIMENSION;
 }
 
 function getAnalyzeBuffers(batchSize, width, height, bitDepth = 8, analyzeWidth = width, analyzeHeight = height) {
@@ -843,7 +900,7 @@ function getAnalyzeBuffers(batchSize, width, height, bitDepth = 8, analyzeWidth 
         reductionBuffer: storageBuffer(device, reductionSize, { copySrc: true }),
         momentsBuffer: storageBuffer(device, momentsPixelSize),
         momentsReductionBuffer: storageBuffer(device, momentsReductionSize, { copySrc: true }),
-        reductionParamsBuffer: uniformBuffer(device, 16),
+        reductionParamsBuffer: uniformBuffer(device, 32),
         momentsParamsBuffer: uniformBuffer(device, 16),
         reductionReadback: readbackBuffer(device, reductionSize),
         momentsReadback: readbackBuffer(device, momentsReductionSize),
@@ -1148,7 +1205,11 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     queue.writeBuffer(buffers.paramsBuffer, 0, new Uint32Array([analyzeWidth, analyzeHeight, batchSize, 0]));
 
     // Update reduction params
-    queue.writeBuffer(buffers.reductionParamsBuffer, 0, new Uint32Array([analyzeWidth, analyzeHeight, batchSize, analyzePixelCount]));
+    // One split for all three reductions: they share this params buffer and all
+    // run over the same per-pixel extent.
+    const reduce = reductionDispatch(numWorkgroups, batchSize, maxWorkgroupsPerDimension());
+    queue.writeBuffer(buffers.reductionParamsBuffer, 0,
+        new Uint32Array([analyzeWidth, analyzeHeight, batchSize, analyzePixelCount, reduce.dispatchWidth]));
 
     // Update moments params (with threshold)
     const momentsParamsData = new ArrayBuffer(16);
@@ -1257,13 +1318,13 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     pass = encoder.beginComputePass();
     pass.setPipeline(reductionPipeline);
     pass.setBindGroup(0, reductionBindGroup);
-    pass.dispatchWorkgroups(numWorkgroups, batchSize, 1);
+    pass.dispatchWorkgroups(...reduce.dispatch);
     pass.setPipeline(momentsReductionPipeline);
     pass.setBindGroup(0, momentsReductionBindGroup);
-    pass.dispatchWorkgroups(numWorkgroups, batchSize, 1);
+    pass.dispatchWorkgroups(...reduce.dispatch);
     pass.setPipeline(boundsReductionPipeline);
     pass.setBindGroup(0, boundsReductionBindGroup);
-    pass.dispatchWorkgroups(numWorkgroups, batchSize, 1);
+    pass.dispatchWorkgroups(...reduce.dispatch);
     pass.end();
 
     // Circularity final pass: must run after moments reduction completes.
@@ -1546,7 +1607,7 @@ async function getCropAnalyzeBuffers(batchSize, srcWidth, srcHeight, cropWidth, 
         momentsReadbackBuffers: createBufferArray(requiredSizes.momentsReductionSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST),
         croppedReadbackBuffers: createBufferArray(requiredSizes.croppedRgbaSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST),
         grayParamsBuffer: uniformBuffer(device, 16),
-        reductionParamsBuffer: uniformBuffer(device, 16),
+        reductionParamsBuffer: uniformBuffer(device, 32),
         momentsParamsBuffer: uniformBuffer(device, 16),
         // Final sharpness reduction: 1 float per frame (tenengrad)
         sharpnessFinalBuffer: storageBuffer(device, requiredSizes.sharpnessFinalSize, { copySrc: true }),
@@ -1635,7 +1696,9 @@ async function cropAndAnalyzeBatch(frames, srcWidth, srcHeight, cropWidth, cropH
 
     // Prepare all bind groups and parameters upfront
     queue.writeBuffer(buffers.grayParamsBuffer, 0, new Uint32Array([cropWidth, cropHeight, batchSize, 0]));
-    queue.writeBuffer(buffers.reductionParamsBuffer, 0, new Uint32Array([cropWidth, cropHeight, batchSize, cropPixelCount]));
+    const reduce = reductionDispatch(numWorkgroups, batchSize, maxWorkgroupsPerDimension());
+    queue.writeBuffer(buffers.reductionParamsBuffer, 0,
+        new Uint32Array([cropWidth, cropHeight, batchSize, cropPixelCount, reduce.dispatchWidth]));
 
     const momentsParamsData = new ArrayBuffer(16);
     new Uint32Array(momentsParamsData, 0, 3).set([cropWidth, cropHeight, batchSize]);
@@ -1830,10 +1893,10 @@ async function cropAndAnalyzeBatch(frames, srcWidth, srcHeight, cropWidth, cropH
     pass = encoder.beginComputePass();
     pass.setPipeline(reductionPipeline);
     pass.setBindGroup(0, reduceBindGroup);
-    pass.dispatchWorkgroups(numWorkgroups, batchSize, 1);
+    pass.dispatchWorkgroups(...reduce.dispatch);
     pass.setPipeline(momentsReductionPipeline);
     pass.setBindGroup(0, momentsReduceBindGroup);
-    pass.dispatchWorkgroups(numWorkgroups, batchSize, 1);
+    pass.dispatchWorkgroups(...reduce.dispatch);
     pass.end();
 
     // Select readback buffers based on generation (N-buffering for concurrent batches)
@@ -2173,7 +2236,9 @@ async function detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bay
     // When grayOnly AND needsDemosaic: grayscale already computed by demosaic shader
     // Otherwise: need to compute grayscale from RGBA (includes mono input expanded to RGBA)
     queue.writeBuffer(analyzeBuffers.paramsBuffer, 0, new Uint32Array([srcWidth, srcHeight, batchSize, 0]));
-    queue.writeBuffer(analyzeBuffers.reductionParamsBuffer, 0, new Uint32Array([srcWidth, srcHeight, batchSize, srcPixelCount]));
+    const reduceFull = reductionDispatch(numWorkgroupsFull, batchSize, maxWorkgroupsPerDimension());
+    queue.writeBuffer(analyzeBuffers.reductionParamsBuffer, 0,
+        new Uint32Array([srcWidth, srcHeight, batchSize, srcPixelCount, reduceFull.dispatchWidth]));
 
     let encoder = device.createCommandEncoder();
 
@@ -2210,7 +2275,7 @@ async function detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bay
     ]);
 
     addComputePass(encoder, boundsPipeline, boundsBindGroup, imageWorkgroups(srcWidth, srcHeight, batchSize));
-    addComputePass(encoder, boundsReductionPipeline, boundsReductionBindGroup, reductionWorkgroups(numWorkgroupsFull, batchSize));
+    addComputePass(encoder, boundsReductionPipeline, boundsReductionBindGroup, reduceFull.dispatch);
 
     // ===== STEP 3: Compute centroids on GPU (no CPU sync) =====
     queue.writeBuffer(cropBuffers.centroidParamsBuffer, 0, new Uint32Array([srcWidth, srcHeight, batchSize, numWorkgroupsFull]));
@@ -2254,7 +2319,9 @@ async function detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bay
     const tSharpnessStart = performance.now();
     // grayOnly: offset Tenengrad reads directly from full-frame grayscale with per-frame centers
     // !grayOnly: grayscale from cropped RGBA + tenengrad on cropped
-    queue.writeBuffer(cropBuffers.reductionParamsBuffer, 0, new Uint32Array([cropSize, cropSize, batchSize, cropPixelCount]));
+    const reduceCrop = reductionDispatch(numWorkgroupsCrop, batchSize, maxWorkgroupsPerDimension());
+    queue.writeBuffer(cropBuffers.reductionParamsBuffer, 0,
+        new Uint32Array([cropSize, cropSize, batchSize, cropPixelCount, reduceCrop.dispatchWidth]));
 
     encoder = device.createCommandEncoder();
 
@@ -2285,7 +2352,7 @@ async function detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bay
     const reductionBindGroup = createBindGroup(device, reductionPipeline, [
         cropBuffers.reductionParamsBuffer, cropBuffers.tenengradBuffer, cropBuffers.reductionBuffer
     ]);
-    addComputePass(encoder, reductionPipeline, reductionBindGroup, reductionWorkgroups(numWorkgroupsCrop, batchSize));
+    addComputePass(encoder, reductionPipeline, reductionBindGroup, reduceCrop.dispatch);
 
     // Final sharpness reduction: sum all workgroup partials into 1 float per frame
     // This reduces readback from ~1.1MB to a few hundred bytes per batch
@@ -2879,8 +2946,9 @@ self.addEventListener('message', async (e) => {
         const { frames, width, height, bayerPattern, threshold, requestId, metadataOnly, grayOnly = false, lowResCropDetect = false } = e.data;
 
         try {
-            const results = await withDeviceRecoveryRetry('analyze-batch', () =>
-                analyzeBatch(frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect));
+            const results = await withGpuValidation('analyze-batch', () =>
+                withDeviceRecoveryRetry('analyze-batch', () =>
+                    analyzeBatch(frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect)));
             // Transfer uint8Buffer or float32Buffer depending on mode (none in grayOnly mode)
             const transferables = results.map(r => r.uint8Buffer || r.float32Buffer).filter(b => b);
             self.postMessage({ type: 'analyze-result', requestId, results }, transferables);
@@ -2902,8 +2970,9 @@ self.addEventListener('message', async (e) => {
         const { frames, srcWidth, srcHeight, cropWidth, cropHeight, centers, bayerPattern, threshold, requestId, metadataOnly } = e.data;
 
         try {
-            const results = await withDeviceRecoveryRetry('crop-analyze-batch', () =>
-                cropAndAnalyzeBatch(frames, srcWidth, srcHeight, cropWidth, cropHeight, centers, bayerPattern, threshold, metadataOnly));
+            const results = await withGpuValidation('crop-analyze-batch', () =>
+                withDeviceRecoveryRetry('crop-analyze-batch', () =>
+                    cropAndAnalyzeBatch(frames, srcWidth, srcHeight, cropWidth, cropHeight, centers, bayerPattern, threshold, metadataOnly)));
             // Transfer uint8Buffer or float32Buffer depending on mode
             const transferables = results.map(r => r.uint8Buffer || r.float32Buffer).filter(b => b);
             self.postMessage({ type: 'crop-analyze-result', requestId, results }, transferables);
@@ -2923,8 +2992,9 @@ self.addEventListener('message', async (e) => {
         const { frames, srcWidth, srcHeight, cropSize, bayerPattern, threshold, requestId, metadataOnly, grayOnly = false, nextBatchFrames = null } = e.data;
 
         try {
-            const results = await withDeviceRecoveryRetry('detect-crop-analyze-batch', () =>
-                detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bayerPattern, threshold, metadataOnly, grayOnly, nextBatchFrames));
+            const results = await withGpuValidation('detect-crop-analyze-batch', () =>
+                withDeviceRecoveryRetry('detect-crop-analyze-batch', () =>
+                    detectCropAnalyzeBatch(frames, srcWidth, srcHeight, cropSize, bayerPattern, threshold, metadataOnly, grayOnly, nextBatchFrames)));
             // Transfer uint8Buffer or float32Buffer depending on mode (none in grayOnly mode)
             const transferables = results.map(r => r.uint8Buffer || r.float32Buffer).filter(b => b);
             self.postMessage({ type: 'detect-crop-analyze-result', requestId, results }, transferables);

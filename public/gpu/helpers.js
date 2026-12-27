@@ -67,14 +67,40 @@ export function imageWorkgroups(width, height, batchSize = 1) {
 }
 
 /**
- * Helper for reduction dispatch.
- *
- * @param {number} numWorkgroups - Number of reduction workgroups
- * @param {number} batchSize - Number of items in batch
- * @returns {number[]} - Workgroup counts [x, y, z]
+ * The WebGPU floor for maxComputeWorkgroupsPerDimension. Unlike the buffer
+ * limits, this one does not grow with the hardware: 65535 is what desktop and
+ * mobile alike report, so a dispatch is either under it everywhere or over it
+ * everywhere.
  */
-export function reductionWorkgroups(numWorkgroups, batchSize) {
-    return [numWorkgroups, batchSize, 1];
+export const MAX_WORKGROUPS_PER_DIMENSION = 65535;
+
+/**
+ * Helper for reduction dispatch, split so it cannot exceed the per-dimension
+ * workgroup limit.
+ *
+ * The reductions collapse one value per pixel into one per frame, so their X
+ * count is pixels/256 and grows with the frame. A 20.9MP camera RAW needs
+ * 81,550, which is over the 65535 cap, and the cost of going over is not an
+ * exception: the whole command encoder is rejected, the submit is dropped, and
+ * the readback comes back as zeros that read exactly like a black frame. That
+ * is what sent a full-disc Moon through stacking with no crop, no per-frame
+ * centre and no sharpness (job 011qlq02).
+ *
+ * Y is already carrying the frame index, so the spill goes into Z and the
+ * shader re-linearises with `dispatchWidth`. webgpu_stacking.js solves the same
+ * problem the same way in splitDispatch (EISE-RQ).
+ *
+ * @param {number} numWorkgroups - Reduction workgroups needed per frame
+ * @param {number} batchSize - Number of frames in batch
+ * @param {number} maxPerDimension - Device limit; defaults to the spec floor
+ * @returns {{dispatch: number[], dispatchWidth: number}} - Counts [x, y, z],
+ *          and the X extent the shader needs to recover the linear index.
+ */
+export function reductionDispatch(numWorkgroups, batchSize, maxPerDimension = MAX_WORKGROUPS_PER_DIMENSION) {
+    const total = Math.max(1, numWorkgroups);
+    const x = Math.min(total, Math.max(1, maxPerDimension));
+    const z = Math.ceil(total / x);
+    return { dispatch: [x, batchSize, z], dispatchWidth: x };
 }
 
 /**
