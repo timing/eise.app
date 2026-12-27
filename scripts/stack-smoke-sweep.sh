@@ -24,8 +24,14 @@ mkdir -p "$WORK"
 RAW_AVI="$SRC/Moon-MONO-Y800-IR-0010 14-04-05 22-12-53.avi"   # Y800, raw Bayer lane
 DIB_AVI="$SRC/2026-04-24-215942-Moon-Bin1 LPRO -9.7C.avi"      # DIB 8-bit, raw Bayer lane
 MJPEG_AVI="$SRC/mjpeg-out_150.avi"                             # MJPEG, useAviReader
+SATURN_MJPEG="$SRC/saturn_gingercatmeow_out_155.avi"           # MJPEG 1024x680, known-good capture
 FMP4_AVI="$SRC/ffmpeg-2022-12-15-2112_9-TW-RGB-Mars.avi"       # needs FFmpeg
 SER="$SRC/16bit-Jupiter__000008__23-06-53__data_trimmed_1-200.ser"
+# The capture CROP_OVERHANG_WIP.md is written about: 324x318, RGGB, 8-bit,
+# 14124 frames, planet ~251px, 1.4GB. NOTE the trap in that document - there is
+# an `ffmpeg-` prefixed AVI of the same base name which takes a completely
+# different reader. This must be the .ser.
+MARS_SER="$SRC/2022-12-15-2112_9-TW-RGB-Mars.ser"
 DNG_DIR="$SRC/raw dng"                                         # camera RAW, LibRaw -> debayer lane
 RW2_DIR="$SRC/raw rw2"
 MP4="$SRC/2026-03-21-2044_5-TW-RGB-Jup.mp4"                    # mediabunny
@@ -44,6 +50,13 @@ cut_clip "$WORK/rawA.avi" "$RAW_AVI" 60      || true
 cut_clip "$WORK/rawB.avi" "$RAW_AVI" 60 4    || true
 cut_clip "$WORK/dib.avi"  "$DIB_AVI" 40      || true
 cut_clip "$WORK/mjpeg-edge.avi" "$MJPEG_AVI" 80 || true
+# --spread, not the first N frames. The crop-overhang defect is driven by how
+# far the planet drifts from the frame centre over the WHOLE capture, and a
+# 150-frame prefix of this file stacks cleanly at 55% where the full file
+# stripes. A strided trim keeps the drift envelope at 14.7MB.
+if [ -f "$MARS_SER" ] && [ ! -f "$WORK/mars.ser" ]; then
+    node scripts/ser-trim.mjs "$MARS_SER" "$WORK/mars.ser" 150 --spread >/dev/null || true
+fi
 cp -n "$WORK/rawA.avi" "$WORK/UPPERCASE.AVI" 2>/dev/null
 cp -n "$PNG" "$WORK/img1.png" 2>/dev/null
 cp -n "$PNG" "$WORK/img2.png" 2>/dev/null
@@ -69,11 +82,43 @@ cp -n "$NEF_DIR/Nikon_Z8_high_efficiency_low.NEF"             "$WORK/z8-he.nef" 
 CASES=(
     "single-raw-avi|post-processor||$WORK/rawA.avi"
     "single-mjpeg-avi|post-processor||$MJPEG_AVI"
+    # A capture that is known to have stacked well in the past, so it is the
+    # closest thing here to a quality regression detector. CAVEAT: this case
+    # only asserts the post-processor is reached, and the way this file goes
+    # wrong is that Saturn ends up off-centre in the crop - which passes. Until
+    # the harness can assert on the output itself, a pass here means routing
+    # works and nothing more. Reported 2026-12-27 as "used to work".
+    "single-saturn-mjpeg|post-processor||$SATURN_MJPEG"
+    # The same file at a large crop margin. THIS CASE CURRENTLY FAILS, on
+    # purpose: at 10% it reaches the post-processor, at 65% and 100% every
+    # frame is rejected as cut-off and the run dies on "No planet or moon
+    # detected" - a message that is simply wrong, since the planet was detected
+    # fine and the crop window merely does not fit around it.
+    #
+    # Saturn is ~229px in a 1024x680 frame, so the window is 378px at 65% and
+    # 458px at 100%, against 680px of height. That leaves 151px / 111px of
+    # vertical slack, and the planet sits further off the vertical centre than
+    # that. See CROP_OVERHANG_WIP.md, which predicted exactly this on a
+    # different file (10/15% clean, 25/55% artifact) and has two reverted
+    # patches next to it.
+    #
+    # Left expecting post-processor rather than error so the sweep keeps
+    # naming the defect instead of enshrining it.
+    "saturn-mjpeg-large-margin|post-processor|--crop-margin 65|$SATURN_MJPEG"
     "mjpeg-all-frames-cut-off|error||$WORK/mjpeg-edge.avi"
     "single-dib-avi|post-processor||$WORK/dib.avi"
     "single-uppercase-avi|post-processor||$WORK/UPPERCASE.AVI"
     "single-ffmpeg-avi|post-processor||$FMP4_AVI"
     "single-ser|post-processor||$SER"
+    # Mars at the default margin and at the margin that was reported to stripe.
+    # Both are expected to reach the post-processor, because the debayer lane
+    # does NOT reject an overhanging window the way useAviReader does - it lets
+    # the crop shader duplicate border pixels instead. So a pass here says
+    # nothing about whether the output is striped; this case exists to catch a
+    # change that turns the quality defect into a hard failure, and to hold the
+    # file in the sweep so a future fix has somewhere to prove itself.
+    "mars-ser|post-processor||$WORK/mars.ser"
+    "mars-ser-large-margin|post-processor|--crop-margin 55|$WORK/mars.ser"
     "single-mp4|post-processor||$MP4"
     "single-png|post-processor||$WORK/img1.png"
     "image-sequence|post-processor||$WORK/img1.png $WORK/img2.png"
@@ -100,10 +145,12 @@ CASES=(
     # with the mode named, which is what `error` asserts here.
     #
     # NOTE: nef-lossless passing does NOT mean a 45.7 MP NEF stacks correctly.
-    # This harness only asserts the post-processor is reached, and at 8280x5520
-    # the analyze reduction asks for 178538 workgroups on X against a 65535
-    # cap, which invalidates the pass and zeroes every sharpness score. Read
-    # the case as "routing works", no more, until that is fixed.
+    # This harness only asserts the post-processor is reached. At 8280x5520 the
+    # analyze reduction used to ask for 178538 workgroups on X against a 65535
+    # cap, which invalidated the pass and zeroed every sharpness score; that is
+    # fixed (gpu/helpers.js reductionDispatch spills into Z, 2026-12-27, and
+    # scripts/crop-bounds-probe.mjs covers it). The caveat that remains is the
+    # general one: reaching the post-processor is not evidence of a good stack.
     "nef-lossless|post-processor||$WORK/z8-lossless.nef"
     "nef-high-efficiency|error||$WORK/z8-he.nef"
     # Same files with the analysis downscale FLOOR forced to 2. On a desktop

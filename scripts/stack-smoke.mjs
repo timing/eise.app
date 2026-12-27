@@ -4,7 +4,8 @@
 //   node scripts/stack-smoke.mjs <file> [more files ...]
 //        [--mode combine|batch] [--expect post-processor|error]
 //        [--percentage N] [--origin http://localhost:3000] [--timeout 600]
-//        [--headed]
+//        [--headed] [--screenshot path.png] [--manual-threshold]
+//        [--crop-margin N]
 //
 // One file  -> selects it and presses Stack.
 // Several   -> answers the batch dialog ("Combine into one" by default,
@@ -50,6 +51,19 @@ const noGpu = argv.includes('--no-gpu') && argv.splice(argv.indexOf('--no-gpu'),
 // decimateBayerFrames end to end, which is the path mobile camera RAW takes.
 const lowRes = argv.includes('--low-res') && argv.splice(argv.indexOf('--low-res'), 1);
 const timeoutMs = Number(flag('timeout', '600')) * 1000;
+// Reaching the post-processor says routing works, not that the stack is good.
+// A screenshot is the cheapest way to compare two builds on the SAME file -
+// which is how "this capture used to centre properly" gets settled.
+const screenshot = flag('screenshot', null);
+const manualThreshold = argv.includes('--manual-threshold') && argv.splice(argv.indexOf('--manual-threshold'), 1);
+// Crop margin, as a percentage of the detected object size. The default is 10
+// and the slider goes to 200. It matters far more than it looks: a large
+// margin asks for a crop window that may not fit around a planet sitting away
+// from the frame centre, and the window is then clamped back inside, which
+// shows up as the subject sitting off-centre in the crop. See
+// CROP_OVERHANG_WIP.md - 10 and 15 were clean on the Mars SER, 25 and 55 were
+// not. Any report of a capture that "used to work" should name its margin.
+const cropMargin = flag('crop-margin', null);
 const files = argv.map(f => path.resolve(f));
 
 if (files.length === 0) {
@@ -69,6 +83,15 @@ page.on('console', (m) => {
 });
 page.on('pageerror', (e) => console.log('  [page exception]', e.message));
 page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await d.dismiss(); });
+
+if (cropMargin) {
+    await page.addInitScript((pct) => {
+        const raw = localStorage.getItem('eise-settings');
+        const parsed = raw ? JSON.parse(raw) : {};
+        parsed.cropMarginPercent = Number(pct);
+        localStorage.setItem('eise-settings', JSON.stringify(parsed));
+    }, cropMargin);
+}
 
 if (lowRes) {
     // Seeded before any page script runs, so FileUploader's loadSettings sees
@@ -106,7 +129,12 @@ await page.waitForFunction(() => {
 await page.waitForTimeout(2000);
 
 // Percentage mode, so a run finishes without a human picking a threshold.
-await page.check('input[type="radio"][value="percentage"]');
+// --manual-threshold leaves it off on purpose: the run then stops at the
+// quality selector, which is where the sharpest-frame preview lives. That
+// preview is built by a different path from the final stack, so "the planet is
+// off-centre in the preview" and "the stack is centred" can both be true, and
+// the only way to tell them apart is to look at each.
+if (!manualThreshold) await page.check('input[type="radio"][value="percentage"]');
 if (percentage) await page.fill('.opt-inline .number-input', String(percentage));
 
 console.log(`selecting ${files.length} file(s): ${files.map(f => path.basename(f)).join(', ')}`);
@@ -206,5 +234,11 @@ const ok = expected === 'error'
     : outcome === expected;
 console.log(`\noutcome: ${outcome || 'timed out'}`);
 console.log(`expected: ${expected} - ${ok ? 'PASS' : 'FAIL'}`);
+if (screenshot) {
+    // Let the post-processor paint its canvas before capturing.
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: screenshot, fullPage: true });
+    console.log(`screenshot: ${screenshot}`);
+}
 await browser.close();
 process.exit(ok ? 0 : 1);
