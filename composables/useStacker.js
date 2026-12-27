@@ -102,7 +102,29 @@ export function useStacker() {
     }
     const { captureUnstackedImage, capturePostCropFrame, capturePreCropFrame } = useComparisonExport();
     const { workerUrl } = useWorkerUrl();
-    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride, mergeStackSettings } = useProcessingState();
+    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride, getSurfaceMode, mergeStackSettings } = useProcessingState();
+
+    /**
+     * Sun/Moon mode, from shared state rather than from the caller.
+     *
+     * Every stacking entry point still TAKES a surfaceMode argument, because
+     * the readers pass one and the automatic path passes it correctly. But the
+     * argument cannot be trusted on its own: manual-threshold and continuous
+     * runs reach the stacker after a round trip through a
+     * `quality-selection-ready` event, and seven of the eight emit sites never
+     * attached the value, so it arrived as false. The reader had already
+     * skipped the crop for surface footage; the stacker then aligned it as a
+     * planet with an 8px search radius. 114 production runs in 30 days, and
+     * never the reverse, which is the signature of a dropped flag defaulting
+     * to false rather than of anything the user chose.
+     *
+     * FileUploader writes shared state straight from the Sun/Moon radio, so it
+     * cannot be lost in transit. OR rather than overwrite: a caller that
+     * genuinely knows it is surface footage is still believed.
+     */
+    function resolveSurfaceMode(passed) {
+        return !!passed || getSurfaceMode();
+    }
 
     // Track active workers for cancellation
     let cancelled = false;
@@ -1691,6 +1713,7 @@ export function useStacker() {
      * @param surfaceMode - If true, use larger search radius for Moon/Sun surface alignment
      */
     async function stackWithGpuPipelined(frameMetadata, frameReReader, drizzleScale, addLog, emit, surfaceMode = false) {
+        surfaceMode = resolveSurfaceMode(surfaceMode);
         const frameCount = frameMetadata.length;
         resetStackingStats();
         stackingStats.analysisStartTime = frameReReader.analysisStartTime;
@@ -2483,6 +2506,7 @@ export function useStacker() {
      * @param surfaceMode - If true, use larger search radius for Moon/Sun surface alignment
      */
     async function stackWithWebGPU(frameData, drizzleScale, addLog, emit, surfaceMode = false) {
+        surfaceMode = resolveSurfaceMode(surfaceMode);
         const { width, height } = frameData[0];
         resetStackingStats();
 
@@ -2846,6 +2870,7 @@ export function useStacker() {
      * @param surfaceMode - If true, use larger search radius for Moon/Sun surface alignment
      */
     async function stackWithCPU(frameData, drizzleScale, addLog, emit, surfaceMode = false) {
+        surfaceMode = resolveSurfaceMode(surfaceMode);
         cancelled = false; // Reset cancellation flag
         return new Promise((resolve, reject) => {
             addLog('Creating fresh worker for stacking...');
@@ -2951,6 +2976,9 @@ export function useStacker() {
      * Avoids re-processing frames by keeping the accumulator state
      */
     async function stackContinuousLocally(frameMetadata, frameReReader, drizzleScale, useWebGPU, surfaceMode, snapshots, onSnapshot) {
+        // Continuous runs reach here through the same quality-selection round
+        // trip as manual threshold, so the argument is just as unreliable.
+        surfaceMode = resolveSurfaceMode(surfaceMode);
         if (!useWebGPU) {
             throw new Error('Continuous stacking is only supported on WebGPU');
         }

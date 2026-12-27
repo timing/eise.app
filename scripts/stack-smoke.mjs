@@ -5,7 +5,7 @@
 //        [--mode combine|batch] [--expect post-processor|error]
 //        [--percentage N] [--origin http://localhost:3000] [--timeout 600]
 //        [--headed] [--screenshot path.png] [--manual-threshold]
-//        [--crop-margin N]
+//        [--crop-margin N] [--surface]
 //
 // One file  -> selects it and presses Stack.
 // Several   -> answers the batch dialog ("Combine into one" by default,
@@ -64,6 +64,10 @@ const manualThreshold = argv.includes('--manual-threshold') && argv.splice(argv.
 // CROP_OVERHANG_WIP.md - 10 and 15 were clean on the Mars SER, 25 and 55 were
 // not. Any report of a capture that "used to work" should name its margin.
 const cropMargin = flag('crop-margin', null);
+// Sun/Moon vs planet. Worth driving from here because the combination that
+// broke - surface mode plus manual threshold - cannot be reached any other way
+// from a script, and it is the combination 114 production runs a month hit.
+const surfaceMode = argv.includes('--surface') && argv.splice(argv.indexOf('--surface'), 1);
 const files = argv.map(f => path.resolve(f));
 
 if (files.length === 0) {
@@ -83,6 +87,15 @@ page.on('console', (m) => {
 });
 page.on('pageerror', (e) => console.log('  [page exception]', e.message));
 page.on('dialog', async (d) => { console.log(`  [alert] ${d.message()}`); await d.dismiss(); });
+
+if (surfaceMode) {
+    await page.addInitScript(() => {
+        const raw = localStorage.getItem('eise-settings');
+        const parsed = raw ? JSON.parse(raw) : {};
+        parsed.targetType = 'sun-moon';
+        localStorage.setItem('eise-settings', JSON.stringify(parsed));
+    });
+}
 
 if (cropMargin) {
     await page.addInitScript((pct) => {

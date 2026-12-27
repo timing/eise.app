@@ -24,6 +24,20 @@ const inputFilenameWithExt = ref('');
 // together in analytics. Rebuilt each time a file is selected so retries of
 // the same file count as separate jobs.
 const stackJobId = ref('');
+// Sun/Moon ("surface") versus planet. This decides whether the reader crops at
+// all, whether per-frame centres are pinned to the frame centre, and whether
+// alignment searches +-8px or +-34px. It is the single most consequential
+// setting in the pipeline.
+//
+// It lives here because it used to be a parameter, threaded by hand from
+// FileUploader through the reader, stackFramesLocally and stackWithGpuPipelined
+// into createAPGrid. Manual-threshold and continuous runs break that chain:
+// the reader hands off through a `quality-selection-ready` event and the value
+// has to be re-attached on the way back in. Seven of the eight emit sites did
+// not attach it, so the reader skipped the crop for surface footage while the
+// stacker aligned it as a planet, with no crop AND an 8px search radius. 114
+// production runs in 30 days, and never the other way round.
+const surfaceMode = ref(false);
 const minApQuality = ref(0.3);
 const apPatchSize = ref(20);
 // Pause the workflow once the alignment point grid exists, so it can be
@@ -238,6 +252,16 @@ export function useProcessingState() {
 
     function setMinApQuality(value) {
         minApQuality.value = value;
+    }
+
+    // Authoritative for the stacking stage. FileUploader keeps it in step with
+    // the Sun/Moon radio; nothing else should write it.
+    function setSurfaceMode(value) {
+        surfaceMode.value = !!value;
+    }
+
+    function getSurfaceMode() {
+        return surfaceMode.value;
     }
 
     function getMinApQuality() {
@@ -483,6 +507,9 @@ export function useProcessingState() {
         startNewStackJob,
         getOutputFilename,
         getInputFilename,
+        surfaceMode,
+        setSurfaceMode,
+        getSurfaceMode,
         minApQuality,
         setMinApQuality,
         getMinApQuality,

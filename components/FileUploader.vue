@@ -527,6 +527,7 @@ const showMobileOptInfo = ref(false);
 const {
 	setMinApQuality: setSharedMinApQuality,
 	setShowApChecker: setSharedShowApChecker,
+	setSurfaceMode: setSharedSurfaceMode,
 	setApSpacingScale: setSharedApSpacingScale,
 	setPixfrac: setSharedPixfrac,
 	getTrackingContext,
@@ -826,6 +827,10 @@ const { reportStackFailed, reportStackCancelled } = useStackJobTelemetry();
 // Sync stacking settings to shared state for stacker to use
 watch(minApQuality, (val) => setSharedMinApQuality(val), { immediate: true });
 watch(showApCheckerValue, (val) => setSharedShowApChecker(val), { immediate: true });
+// Sun/Moon vs planet. The stacker reads this from shared state rather than
+// taking it as an argument: manual-threshold and continuous runs hand off
+// through an event and back, and the value kept getting dropped on the way.
+watch(surfaceMode, (val) => setSharedSurfaceMode(val), { immediate: true });
 // Sync the EFFECTIVE value, so lite mode's floor reaches useStacker without the
 // slider position lying about what will actually run.
 watch(effectiveApSpacingScale, (val) => setSharedApSpacingScale(val), { immediate: true });
