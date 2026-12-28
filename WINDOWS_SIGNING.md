@@ -145,17 +145,15 @@ whether Windows trusts the chain; only Windows can answer that, with
 ## What signing does and does not fix
 
 It removes the "unknown publisher" line from the Windows SmartScreen dialog and
-replaces it with the certificate's name, which is **Tijmen Ruizendaal Holding
-B.V.**, not Eise. That is the validated legal entity and it is not a signing
-parameter; changing it would mean a reissued certificate naming a registered
-trade name. Decided on 2026-12-28 to keep the holding name. Do not revisit it
-casually after the first signed release: a reissued certificate is a new
-certificate, SmartScreen reputation is bound to the certificate, and swapping
-would restart the warm-up from zero.
+replaces it with the name on the certificate. That name comes from the identity
+Certum validated and is not a signing parameter, so changing it would mean a
+reissued certificate. Do not do that casually after the first signed release:
+a reissued certificate is a new certificate, SmartScreen reputation is bound to
+the certificate, and swapping would restart the warm-up from zero.
 
-"Eise" is not absent from the signature. It is embedded as the Authenticode
-program name, with `https://eise.app` as the more-info URL, so it appears in
-the UAC prompt and in the installer's filename. On a standard (OV) certificate
+"Eise" is not absent from the signature either. It is embedded as the
+Authenticode program name, with `https://eise.app` as the more-info URL, so it
+appears in the UAC prompt and in the installer's filename. On a standard (OV) certificate
 SmartScreen reputation still starts at zero and builds as downloads accumulate,
 so the dialog itself does not disappear on the first signed release. An EV
 certificate is what skips that warm-up; this is not one.
