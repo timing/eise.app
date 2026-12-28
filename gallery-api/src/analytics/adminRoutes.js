@@ -1077,15 +1077,18 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
   // install id in user_id. That is enough to see adoption and, more usefully,
   // the installs stuck behind it — which is how a six-week updater outage
   // could have been spotted on day one had anyone queried it.
+  // The desktop funnel spans two site ids by construction, so this route does
+  // NOT take a site_id. The build stamps eise-electron into the app and
+  // beacon.js re-asserts it at runtime, while everything before the install
+  // happens in a browser on eise-prod. Letting the caller choose a site made
+  // the page answerable with "no data" for every value but one, which is not a
+  // question worth offering.
+  const DESKTOP_SITE = 'eise-electron';
+  const WEB_SITE = 'eise-prod';
+
   app.get('/desktop', async c => {
-    const site = siteId(c) || 'eise-electron';
-    // Downloads happen on the website, so they carry the web site_id. Map the
-    // desktop site to its web counterpart; any other selection is already a
-    // web site and reads its own downloads.
-    const downloadSiteParam = c.req.query('download_site_id');
-    const downloadSite = downloadSiteParam
-      ? String(downloadSiteParam).slice(0, 64)
-      : (site === 'eise-electron' ? 'eise-prod' : site);
+    const site = DESKTOP_SITE;
+    const downloadSite = WEB_SITE;
     const { from, to } = parseRange(c);
     const inc = includeAdmin(c);
     const incBots = includeBots(c);
@@ -1203,10 +1206,34 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
       args: [downloadSite, from, to, ...guardArgs],
     };
 
-    // One round trip, not five. Every statement is an independent chance to
+    // The step before the click: people who reached the download page at all.
+    // Without it the funnel starts halfway through and a drop in downloads
+    // cannot be told apart from a drop in traffic.
+    //
+    // The path is stored without a trailing slash, and a handful of visits
+    // carry a query string (?hl=en-GB), so this matches both rather than
+    // testing equality. Sessions matter more than views here: one person
+    // re-reading the page is not two prospects.
+    const pageViewsStmt = {
+      sql: `
+        SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               COUNT(*) AS count,
+               COUNT(DISTINCT session_id) AS sessions
+        FROM events
+        WHERE site_id = ? AND ts >= ? AND ts < ?
+          AND event_name = 'pageview'
+          AND (path = '/download' OR path = '/download/' OR path LIKE '/download?%')
+          ${guard}
+        GROUP BY bucket_ts
+        ORDER BY bucket_ts ASC
+      `,
+      args: [downloadSite, from, to, ...guardArgs],
+    };
+
+    // One round trip, not six. Every statement is an independent chance to
     // roll one of this DB's multi-second spikes (see scripts/lib/db.mjs).
-    const [daily, adoption, releases, failures, downloads] = await db.batch(
-      [dailyStmt, adoptionStmt, releasesStmt, failuresStmt, downloadsStmt], 'read');
+    const [daily, adoption, releases, failures, downloads, pageViews] = await db.batch(
+      [dailyStmt, adoptionStmt, releasesStmt, failuresStmt, downloadsStmt, pageViewsStmt], 'read');
 
     return c.json({
       site_id: site,
@@ -1218,6 +1245,7 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
       releases: releases.rows,
       failures: failures.rows,
       downloads: downloads.rows,
+      page_views: pageViews.rows,
     });
   });
 

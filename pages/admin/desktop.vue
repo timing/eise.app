@@ -2,14 +2,6 @@
 	<div>
 		<div class="controls">
 			<div class="control">
-				<label>Site</label>
-				<select v-model="siteId" @change="fetchAll">
-					<option v-for="s in sites" :key="s.site_id" :value="s.site_id">
-						{{ s.site_id }} ({{ s.events }})
-					</option>
-				</select>
-			</div>
-			<div class="control">
 				<label>Range</label>
 				<div class="range-buttons">
 					<button v-for="r in ranges" :key="r.key"
@@ -40,17 +32,16 @@
 
 		<div v-if="error" class="admin-msg error">{{ error }}</div>
 
-		<div v-if="siteId !== 'eise-electron'" class="filter-callout">
-			<strong>Heads up:</strong> desktop events only exist on <code>eise-electron</code>.
-			The build sets that site id, and beacon.js re-checks at runtime because the
-			auto-updater swaps in the web-flavoured bundle.
-		</div>
-
 		<section class="stat-row">
+			<div class="stat-card">
+				<div class="stat-label">Download page</div>
+				<div class="stat-value">{{ totals.pageSessions.toLocaleString() }}</div>
+				<div class="stat-sub">sessions on /download</div>
+			</div>
 			<div class="stat-card">
 				<div class="stat-label">Downloads</div>
 				<div class="stat-value">{{ totals.downloads.toLocaleString() }}</div>
-				<div class="stat-sub">{{ downloadSite || 'web' }} clicks</div>
+				<div class="stat-sub">download clicks</div>
 			</div>
 			<div class="stat-card">
 				<div class="stat-label">Installs seen</div>
@@ -82,6 +73,26 @@
 				<div class="stat-value">{{ stuckInstalls.toLocaleString() }}</div>
 				<div class="stat-sub">not on {{ newestRelease ? calVer(newestRelease) : '—' }}</div>
 			</div>
+		</section>
+
+		<section v-if="funnel.length" class="funnel">
+			<div v-for="(step, i) in funnel" :key="step.key" class="funnel-step">
+				<div class="funnel-bar-wrap">
+					<div class="funnel-bar" :style="{ width: step.pct + '%', background: step.color }"></div>
+				</div>
+				<div class="funnel-meta">
+					<span class="funnel-label">{{ step.label }}</span>
+					<span class="funnel-count">{{ step.value.toLocaleString() }}</span>
+					<span v-if="i > 0" class="funnel-rate">{{ step.rate }}</span>
+				</div>
+			</div>
+			<p class="funnel-note">
+				Three independent counts, not a joined journey. The first two happen in a
+				browser on <code>{{ downloadSite || 'the web site' }}</code>, the third
+				inside the app on <code>{{ desktopSite || 'eise-electron' }}</code>, and
+				nothing links one person's visit to their install. Read the percentages as
+				a shape over time, not as a conversion rate for any individual.
+			</p>
 		</section>
 
 		<section v-if="days.length" class="chart-section">
@@ -239,11 +250,12 @@
 		</section>
 
 		<p class="footnote">
-			Downloads are <code>download</code> clicks on the website, so they come from
-			<code>{{ downloadSite || 'the web site' }}</code> rather than from
-			<code>{{ siteId }}</code>. A click is intent, not an install: it fires before
-			the file finishes and one person can click twice, so read it against new
-			installs as a shape, not as a conversion rate.
+			This page always combines both sites: page views and download clicks from
+			<code>{{ downloadSite || 'eise-prod' }}</code>, everything after the install
+			from <code>{{ desktopSite || 'eise-electron' }}</code>. There is no site
+			selector because every other value answers "no data".
+			A click is intent, not an install: it fires before the file finishes and one
+			person can click twice.
 		</p>
 		<p class="footnote">
 			Update events ship from 2026-12-18 on, so ranges before that show launches only.
@@ -259,8 +271,6 @@ import { ref, inject, onMounted, computed } from 'vue';
 const { apiBase, authHeader, logout } = inject('adminAuth');
 
 const RANGE_STORAGE_KEY = 'eise-admin-desktop-range';
-// Shared with /admin/analytics so the site selection persists across pages.
-const SITE_STORAGE_KEY = 'eise-admin-analytics-site';
 
 const ranges = [
 	{ key: 'today', label: 'Today' },
@@ -278,8 +288,6 @@ const todayISO = isoDate(new Date());
 const customFrom = ref(todayISO);
 const customTo = ref(todayISO);
 
-const sites = ref([]);
-const siteId = ref('eise-electron');
 const rangeKey = ref('30d');
 const includeAdmin = ref(false);
 const loading = ref(false);
@@ -288,7 +296,9 @@ const error = ref('');
 
 const daily = ref([]);      // [{ bucket_ts, event_name, count, installs }]
 const downloads = ref([]);  // [{ bucket_ts, count, sessions }] - from the WEB site
+const pageViews = ref([]);  // [{ bucket_ts, count, sessions }] - /download, WEB site
 const downloadSite = ref('');
+const desktopSite = ref('');
 const adoption = ref([]);   // [{ bucket_ts, release_date, opens, installs }]
 const releases = ref([]);
 const failures = ref([]);
@@ -297,6 +307,7 @@ const failures = ref([]);
 // values: this surface is internal and already green-on-grey. Downloads get the
 // one off-ramp hue because they are the only series from a different site.
 const series = ref([
+	{ key: 'pageViews', label: 'Download page',  color: '#666',    on: true },
 	{ key: 'downloads', label: 'Downloads',      color: '#c98a1e', on: true },
 	{ key: 'launches',  label: 'Launches',       color: '#8CCF7E', on: true },
 	{ key: 'installs',  label: 'Active installs', color: '#4a8fd4', on: true },
@@ -318,7 +329,7 @@ const days = computed(() => {
 	const byBucket = new Map();
 	const bucketAt = (ts) => {
 		if (!byBucket.has(ts)) {
-			byBucket.set(ts, { ts, launches: 0, installs: 0, new: 0, applied: 0, failed: 0, downloads: 0, downloadSessions: 0 });
+			byBucket.set(ts, { ts, launches: 0, installs: 0, new: 0, applied: 0, failed: 0, downloads: 0, downloadSessions: 0, pageViews: 0, pageSessions: 0 });
 		}
 		return byBucket.get(ts);
 	};
@@ -337,21 +348,55 @@ const days = computed(() => {
 		bucket.downloads += Number(row.count) || 0;
 		bucket.downloadSessions += Number(row.sessions) || 0;
 	}
+	// Likewise, a day can have people reading /download and downloading nothing,
+	// which is exactly the day worth seeing.
+	for (const row of pageViews.value) {
+		const bucket = bucketAt(Number(row.bucket_ts));
+		bucket.pageViews += Number(row.count) || 0;
+		bucket.pageSessions += Number(row.sessions) || 0;
+	}
 	return [...byBucket.values()].sort((a, b) => a.ts - b.ts);
 });
 
 const totals = computed(() => {
-	const t = { launches: 0, firstLaunches: 0, applied: 0, failed: 0, installs: 0, downloads: 0 };
+	const t = { launches: 0, firstLaunches: 0, applied: 0, failed: 0, installs: 0,
+		downloads: 0, pageViews: 0, pageSessions: 0 };
 	for (const d of days.value) {
 		t.launches += d.launches;
 		t.firstLaunches += d.new;
 		t.applied += d.applied;
 		t.failed += d.failed;
 		t.downloads += d.downloads;
+		t.pageViews += d.pageViews;
+		// Summing daily distinct sessions over-counts anyone who came back on a
+		// later day. A session is already same-day, so the error is small and it
+		// beats a visit count, which over-counts far harder.
+		t.pageSessions += d.pageSessions;
 	}
 	// Installs across the whole range, not the sum of daily distincts.
 	t.installs = releases.value.reduce((sum, r) => sum + (Number(r.installs) || 0), 0);
 	return t;
+});
+
+// Three stages, widest first. Bars are scaled against the first stage, so the
+// picture is "how much survives each step" rather than three bars of equal
+// length. Stages are counted on different site ids and cannot be joined per
+// person; the note under the funnel says so rather than leaving it implied.
+const funnel = computed(() => {
+	const steps = [
+		{ key: 'page',      label: 'Visited /download', value: totals.value.pageSessions, color: '#666' },
+		{ key: 'download',  label: 'Clicked a download', value: totals.value.downloads,   color: '#c98a1e' },
+		{ key: 'installed', label: 'Started the app',    value: totals.value.firstLaunches, color: '#7a5fc4' },
+	];
+	const top = steps[0].value;
+	if (!top && !steps.some(st => st.value)) return [];
+	return steps.map((st, i) => ({
+		...st,
+		pct: top ? Math.max(1, Math.round((st.value / top) * 100)) : (st.value ? 100 : 0),
+		rate: i === 0 || !steps[i - 1].value
+			? ''
+			: `${Math.round((st.value / steps[i - 1].value) * 100)}% of previous`,
+	}));
 });
 
 // The newest release any install reports is the best available stand-in for
@@ -658,29 +703,14 @@ function setRange(k) {
 	fetchAll();
 }
 
-async function fetchSites() {
-	try {
-		const res = await fetch(`${apiBase}/admin/analytics/sites`, {
-			headers: { Authorization: authHeader.value },
-			credentials: 'include',
-		});
-		if (res.status === 401) return logout();
-		if (!res.ok) return;
-		sites.value = (await res.json()).items || [];
-		if (!sites.value.some(s => s.site_id === siteId.value) && sites.value.length) {
-			sites.value = [{ site_id: 'eise-electron', events: 0 }, ...sites.value];
-		}
-	} catch {}
-}
-
 async function fetchAll() {
-	if (!siteId.value) return;
 	loading.value = true;
 	error.value = '';
 	try {
 		const { from, to } = currentRangeMs();
 		const params = new URLSearchParams();
-		params.set('site_id', siteId.value);
+		// No site_id: the route pins both sites itself, because the funnel spans
+		// eise-prod and eise-electron and no single value answers it.
 		params.set('include_admin', includeAdmin.value ? '1' : '0');
 		if (from != null && to != null) {
 			params.set('from', String(from));
@@ -695,7 +725,9 @@ async function fetchAll() {
 		const body = await res.json();
 		daily.value = body.daily || [];
 		downloads.value = body.downloads || [];
+		pageViews.value = body.page_views || [];
 		downloadSite.value = body.download_site_id || '';
+		desktopSite.value = body.site_id || '';
 		adoption.value = body.adoption || [];
 		releases.value = body.releases || [];
 		failures.value = body.failures || [];
@@ -711,10 +743,7 @@ onMounted(async () => {
 	try {
 		const saved = JSON.parse(localStorage.getItem(RANGE_STORAGE_KEY) || 'null');
 		if (saved && ranges.some(r => r.key === saved.rangeKey)) rangeKey.value = saved.rangeKey;
-		const savedSite = localStorage.getItem(SITE_STORAGE_KEY);
-		if (savedSite === 'eise-electron') siteId.value = savedSite;
 	} catch {}
-	await fetchSites();
 	await fetchAll();
 });
 </script>
@@ -752,9 +781,16 @@ onMounted(async () => {
 	border-radius: 4px; font-size: 13px; color: #333; margin-bottom: 16px; line-height: 1.5;
 }
 
-.stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+/* Grid rather than wrapping flex: with an odd card count the last row of a
+   flex wrap stretches its one or two survivors across the full width, which
+   reads as emphasis the numbers have not earned. auto-fit keeps every card the
+   same size however many there are. */
+.stat-row {
+	display: grid; gap: 12px; margin-bottom: 20px;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
 .stat-card {
-	flex: 1 1 140px; border: 1px solid #eee; border-radius: 6px; padding: 10px 14px; background: #fafafa;
+	border: 1px solid #eee; border-radius: 6px; padding: 10px 14px; background: #fafafa;
 }
 .stat-card.alarm { border-color: #e0b4b4; background: #fdf4f4; }
 .stat-label { font-size: 11px; text-transform: uppercase; color: #555; font-weight: bold; }
@@ -809,4 +845,27 @@ onMounted(async () => {
 }
 h3 { margin: 24px 0 4px; font-size: 15px; }
 .footnote { color: #666; font-size: 12px; margin: 4px 0 8px; line-height: 1.5; }
+
+/* Funnel. Greys and borders match .stat-card above; the bar fills reuse the
+   chart series colours so a stage reads the same in both places. */
+.funnel {
+	border: 1px solid #eee; border-radius: 6px; background: #fafafa;
+	padding: 14px 16px; margin-bottom: 20px;
+}
+.funnel-step + .funnel-step { margin-top: 10px; }
+.funnel-bar-wrap {
+	background: #eee; border-radius: 3px; height: 10px; overflow: hidden;
+}
+.funnel-bar { height: 100%; border-radius: 3px; transition: width 180ms ease; }
+.funnel-meta {
+	display: flex; align-items: baseline; gap: 8px; margin-top: 4px;
+	font-size: 12px; color: #555;
+}
+.funnel-label { font-weight: bold; }
+.funnel-count { color: #1a1a1a; font-weight: bold; }
+.funnel-rate {
+	margin-left: auto; color: #666;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.funnel-note { color: #666; font-size: 12px; margin: 12px 0 0; line-height: 1.5; }
 </style>
