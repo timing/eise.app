@@ -7,6 +7,7 @@
 <script setup>
 import { ref, computed, provide, defineAsyncComponent, watch } from 'vue';
 import { useEventBus } from '@/composables/eventBus';
+import { titleWorking, titleWaiting, titleDone, titleIdle } from '@/composables/useStackTitle';
 import { useStacker, WebGPUUnavailableError } from '@/composables/useStacker';
 import { useTracking } from '@/composables/useTracking';
 import { useProcessingState, bumpUnhandledError, resetUnhandledErrors } from '@/composables/useProcessingState';
@@ -389,6 +390,21 @@ onMounted(async () => {
 
 	await probeWebGpu();
 
+	// Tab title. A stack outlives the user's attention — p90 is 137 s — so the
+	// tab is the only surface still in front of them once they switch away.
+	// Driven entirely off events that already exist; see useStackTitle.js.
+	on('stacking-started', () => titleWorking('Stacking'));
+	on('update-loading', (data) => {
+		// Payload is inconsistent across readers: an object from most, a bare
+		// number from useAviReader, and progress -1 where the total is unknown.
+		if (typeof data !== 'object' || !data) return titleWorking('Working');
+		titleWorking(data.total && data.current ? 'Analysing frames' : 'Working', data.progress, data.current);
+	});
+	on('show-color-profile-selector', () => titleWaiting('Pick a colour profile'));
+	on('stacked-image-ready', () => titleDone(true, 'Stack ready'));
+	on('upload-error', () => titleDone(false, 'Stack failed'));
+	on('cancel-processing', () => titleIdle());
+
 	on('postProcessing', handlePostProcessing);
 	on('stacked-image-ready', handleStackedImageReady);
 	on('batch-started', handleBatchStarted);
@@ -549,6 +565,15 @@ function handleQualitySelectionReady(data) {
 }
 
 // Watcher for starting continuous stacking process
+// The two states that wait for a person rather than for the machine. Watched
+// rather than hooked at each call site, because both flags are set from
+// several places and a missed one would leave a percentage frozen in the tab
+// on a stack that is actually just waiting for an answer.
+watch([isSelectingQuality, isShowingContinuousResults], ([quality, continuous]) => {
+	if (quality) titleWaiting('Pick your frames');
+	else if (continuous) titleWaiting('Choose a stack');
+});
+
 watch(isShowingContinuousResults, (newValue) => {
 	if (newValue && continuousResults.value.length === 0 && !isContinuousProcessing.value) {
 		runContinuousStacking(qualityFrames.value, {
