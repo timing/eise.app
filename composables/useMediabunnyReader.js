@@ -18,6 +18,65 @@ import { resetPass2Counters, bumpPass2Packet, bumpPass2Frame, bumpPass2Batch, se
 // hours until the user rage-cancelled. This watchdog gives up after N seconds
 // of zero frame output so FileUploader can trigger the FFmpeg fallback.
 const PASS2_STALL_TIMEOUT_MS = 12000;
+
+// Both decode loops used to wait on the decoder by polling:
+//
+//     while (decoder.decodeQueueSize > 3) await new Promise(r => setTimeout(r, 5));
+//
+// setTimeout is clamped to roughly a second in a hidden tab, so each poll cost
+// 200x what it should and the decode went blind between checks. Measured over
+// 30 days: Pass 2 runs 9.0s with the tab visible and 51.6s with it hidden, a
+// 5.7x stretch. Pass 1's budget is wall-clock (TOTAL_BUDGET_MS, 10s desktop /
+// 20s mobile), so a healthy decoder in a background tab blew it and the job was
+// handed to FFmpeg 2.83x more often — a 25MB wasm download onto a heap Pass 1
+// had already loaded. See strategy/notes/background-tab-throttling.md.
+//
+// `dequeue` is an event, not a timer, so nothing throttles it: the loop wakes
+// the moment the decoder actually makes room, which is also sooner than a 5ms
+// poll would have noticed.
+const HAS_DEQUEUE = typeof VideoDecoder !== 'undefined'
+	&& typeof VideoDecoder.prototype === 'object'
+	&& 'ondequeue' in VideoDecoder.prototype;
+
+/**
+ * Wait for the decoder to make progress, for one of `conversions` to finish,
+ * or for `maxMs` to pass — whichever comes first.
+ *
+ * The deadline is not a poll interval: it is the safety net for a decoder that
+ * emits nothing at all, and it is what keeps Pass 2's stall watchdog running
+ * now that the loop no longer spins. Being a timer it is still clamped when
+ * hidden, which only makes the watchdog fire LATE — erring towards leaving a
+ * slow-but-working decode alone rather than killing it.
+ *
+ * Falls back to the old poll where `dequeue` is unavailable, so a browser
+ * without it behaves exactly as before rather than hanging.
+ */
+function waitForDecoderProgress(decoder, conversions, maxMs) {
+	if (!HAS_DEQUEUE) return new Promise((r) => setTimeout(r, 5));
+	return new Promise((resolve) => {
+		let settled = false;
+		let timer = null;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			try { decoder.removeEventListener('dequeue', finish); } catch { /* already gone */ }
+			if (timer) clearTimeout(timer);
+			resolve();
+		};
+		try {
+			decoder.addEventListener('dequeue', finish);
+		} catch {
+			// Decoder already closed: do not wait on something that cannot fire.
+			resolve();
+			return;
+		}
+		timer = setTimeout(finish, maxMs);
+		// A conversion completing also frees capacity, and Pass 1 waits on both.
+		// Rejections count as progress too: the loop re-reads the real condition
+		// and the error is handled by whoever owns the promise.
+		if (conversions) for (const p of conversions) p.then(finish, finish);
+	});
+}
 import { reportError } from '@/composables/useSentryReporting';
 
 export function useMediabunnyReader() {
@@ -545,7 +604,10 @@ export function useMediabunnyReader() {
 					// decodeQueueSize spin.
 					while (!cancelled && !decoderError && !pass1CopyError
 						&& (decoder1.decodeQueueSize > 3 || pass1Conversions.size > 4)) {
-						await new Promise((r) => setTimeout(r, 4));
+						// 250ms deadline: Pass 1's whole budget is 10-20s, so the
+						// safety net has to be well inside it to leave room to
+						// recover if `dequeue` never arrives.
+						await waitForDecoderProgress(decoder1, pass1Conversions, 250);
 					}
 				}
 				await decoder1.flush();
@@ -1454,7 +1516,11 @@ export function useMediabunnyReader() {
 							throw stallErr;
 						}
 					}
-					await new Promise(r => setTimeout(r, 5));
+					// Wake on decoder progress, or after a second if nothing
+					// comes. The deadline is what keeps the watchdog above
+					// running when the decoder has gone completely quiet — it
+					// is no longer reached by spinning.
+					await waitForDecoderProgress(decoder2, null, 1000);
 				}
 				setPass2QueueSize(decoder2.decodeQueueSize);
 
