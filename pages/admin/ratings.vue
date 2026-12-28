@@ -141,7 +141,6 @@ const ranges = [
 	{ key: '7d', label: 'Last 7 days' },
 	{ key: '30d', label: 'Last 30 days' },
 	{ key: '90d', label: 'Last 90 days' },
-	{ key: 'all', label: 'All time' },
 ];
 
 // Mirrors REPORT_CATEGORIES in components/StackFeedbackModal.vue. Kept as a
@@ -228,7 +227,6 @@ function currentRangeMs() {
 		case '7d': return { from: now - 7 * 24 * 3600 * 1000, to: now };
 		case '30d': return { from: now - 30 * 24 * 3600 * 1000, to: now };
 		case '90d': return { from: now - 90 * 24 * 3600 * 1000, to: now };
-		case 'all': return { from: 0, to: now };
 	}
 	return { from: now - 90 * 24 * 3600 * 1000, to: now };
 }

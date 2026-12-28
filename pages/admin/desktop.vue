@@ -277,7 +277,7 @@ const ranges = [
 	{ key: '24h',   label: 'Last 24h' },
 	{ key: '7d',    label: 'Last 7 days' },
 	{ key: '30d',   label: 'Last 30 days' },
-	{ key: 'all',   label: 'All time' },
+	{ key: '90d',   label: 'Last 90 days' },
 	{ key: 'custom', label: 'Custom' },
 ];
 
@@ -685,7 +685,7 @@ function currentRangeMs() {
 		case '24h': return { from: now - 24 * 3600 * 1000, to: now };
 		case '7d':  return { from: now - 7 * 24 * 3600 * 1000, to: now };
 		case '30d': return { from: now - 30 * 24 * 3600 * 1000, to: now };
-		case 'all': return { from: null, to: null };
+		case '90d': return { from: now - 90 * 24 * 3600 * 1000, to: now };
 		case 'custom': {
 			if (!customFrom.value || !customTo.value) return { from: null, to: null };
 			return {

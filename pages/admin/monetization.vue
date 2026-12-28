@@ -191,7 +191,6 @@ const ranges = [
 	{ key: '7d',    label: 'Last 7 days' },
 	{ key: '30d',   label: 'Last 30 days' },
 	{ key: '90d',   label: 'Last 90 days' },
-	{ key: 'all',   label: 'All time' },
 	{ key: 'custom', label: 'Custom' },
 ];
 
@@ -359,9 +358,6 @@ function currentRangeMs() {
 		case '7d':  return { from: now - 7 * 24 * 3600 * 1000, to: now };
 		case '30d': return { from: now - 30 * 24 * 3600 * 1000, to: now };
 		case '90d': return { from: now - 90 * 24 * 3600 * 1000, to: now };
-		// Explicitly from the epoch: leaving from/to off makes the API fall back
-		// to its 30-day default, which is what "All time" must not mean.
-		case 'all': return { from: 0, to: now };
 		case 'custom': {
 			if (!customFrom.value || !customTo.value) return { from: null, to: null };
 			return {

@@ -87,11 +87,6 @@
 				<div class="stat-value">{{ live.visitors }}</div>
 				<div class="stat-sub">{{ live.pageviews }} pageview{{ live.pageviews === 1 ? '' : 's' }}</div>
 			</div>
-			<button type="button" class="stat" :class="{ active: chartMetric === 'pageviews' }"
-				@click="pickChartMetric('pageviews')">
-				<div class="stat-label">Pageviews</div>
-				<div class="stat-value">{{ summary.totals.pageviews || 0 }}</div>
-			</button>
 			<button type="button" class="stat" :class="{ active: chartMetric === 'sessions' }"
 				@click="pickChartMetric('sessions')">
 				<div class="stat-label">
@@ -103,18 +98,6 @@
 					</span></span>
 				</div>
 				<div class="stat-value">{{ summary.totals.sessions || 0 }}</div>
-			</button>
-			<button type="button" class="stat" :class="{ active: chartMetric === 'uniques' }"
-				@click="pickChartMetric('uniques')">
-				<div class="stat-label">
-					Daily uniques
-					<span class="info-icon" @click.stop>?<span class="info-tooltip">
-						Distinct visitors per day, identified by a daily-rotating hash of IP + user-agent
-						(works without cookies). Summed across days, so a person visiting on 3 different days
-						counts as 3. Visitors sharing an IP + browser (e.g. behind NAT) collapse into 1.
-					</span></span>
-				</div>
-				<div class="stat-value">{{ totalDailyUniques }}</div>
 			</button>
 			<button type="button" class="stat" :class="{ active: chartMetric === 'returning' }"
 				@click="pickChartMetric('returning')">
@@ -161,6 +144,37 @@
 				</div>
 				<div class="stat-value">{{ exportConversionLabel }}</div>
 			</button>
+			<button type="button" class="stat" :class="{ active: chartMetric === 'event:export' }"
+				@click="pickChartMetric('event:export')">
+				<div class="stat-label">
+					Sessions with an export
+					<span class="info-icon" @click.stop>?<span class="info-tooltip">
+						Distinct sessions that exported at least once. The closest thing to
+						"someone walked away with a picture", which stack_finished does not
+						tell you: a misaligned stack finishes like any other.
+						Counted per SESSION because export fires once per format, and
+						because people iterate and export at the end: a session that
+						finished one stack exports 34% of the time, one that finished five
+						exports 82%. The chart below plots export EVENTS, so it runs higher
+						than this figure.
+					</span></span>
+				</div>
+				<div class="stat-value">{{ exportSessionsCount }}</div>
+			</button>
+			<button type="button" class="stat" :class="{ active: chartMetric === 'session_export_rate' }"
+				@click="pickChartMetric('session_export_rate')">
+				<div class="stat-label">
+					Session export rate
+					<span class="info-icon" @click.stop>?<span class="info-tooltip">
+						Sessions with an export ÷ ALL sessions. Different denominator from
+						Export conversion, which only counts sessions that finished a
+						stack. This one includes everyone who landed and never stacked, so
+						it is the whole journey in one number and it is always the lower
+						of the two.
+					</span></span>
+				</div>
+				<div class="stat-value">{{ sessionExportRateLabel }}</div>
+			</button>
 			<div class="stat" v-if="includeAdmin">
 				<div class="stat-label">Admin pageviews</div>
 				<div class="stat-value">{{ summary.totals.admin_pageviews || 0 }}</div>
@@ -178,6 +192,7 @@
 						<option value="returning">Returning visitors</option>
 						<option value="stack_conversion">Stack conversion rate</option>
 						<option value="export_conversion">Export conversion rate</option>
+						<option value="session_export_rate">Session export rate</option>
 						<optgroup v-if="events.length" label="Events">
 							<option v-for="e in events" :key="e.event_name" :value="'event:' + e.event_name">
 								{{ e.event_name }}
@@ -551,7 +566,7 @@ const ranges = [
 	{ key: '24h',   label: 'Last 24h' },
 	{ key: '7d',    label: 'Last 7 days' },
 	{ key: '30d',   label: 'Last 30 days' },
-	{ key: 'all',   label: 'All time' },
+	{ key: '90d',   label: 'Last 90 days' },
 	{ key: 'custom', label: 'Custom' },
 ];
 
@@ -629,7 +644,7 @@ const live = ref(null);
 const LIVE_INTERVAL_MS = 15000;
 let liveTimer = null;
 
-const chartMetric = ref('pageviews');
+const chartMetric = ref('sessions');
 const chartBucket = ref('day');
 const chartData = ref([]);
 const chartData2 = ref([]);
@@ -672,17 +687,29 @@ const hasBreakdowns = computed(() =>
 	['country', 'device', 'browser', 'os'].some(k => breakdowns.value[k]?.length)
 );
 
-const totalDailyUniques = computed(() => {
-	if (!summary.value?.days) return 0;
-	return summary.value.days.reduce((s, d) => s + (Number(d.daily_uniques) || 0), 0);
-});
-
 function eventCount(name) {
 	const e = events.value.find(x => x.event_name === name);
 	return e ? Number(e.occurrences) || 0 : 0;
 }
 
 const stackFinishedCount = computed(() => eventCount('stack_finished'));
+
+// Sessions, not occurrences: `export` fires once per format (8-bit PNG, 16-bit
+// PNG, comparison video, cropped SER), so counting events would let one person
+// saving four formats read as four successes.
+const exportSessionsCount = computed(() => {
+	const e = events.value.find(x => x.event_name === 'export');
+	return e ? Number(e.sessions) || 0 : 0;
+});
+
+// Against ALL sessions, not just the ones that finished a stack. Export
+// conversion answers "was the stack worth keeping"; this answers "did the
+// visit produce anything at all".
+const sessionExportRateLabel = computed(() => {
+	const total = Number(summary.value?.totals?.sessions) || 0;
+	if (!total) return '—';
+	return `${((exportSessionsCount.value / total) * 100).toFixed(1)}%`;
+});
 
 // Conversion metrics are one event divided by another. Declared here rather
 // than spread through the chart code, so adding the next one is a single entry
@@ -700,6 +727,10 @@ const stackFinishedCount = computed(() => eventCount('stack_finished'));
 const CONVERSION_METRICS = {
 	stack_conversion: { denominator: 'stack_start', numerator: 'stack_finished', field: 'count' },
 	export_conversion: { denominator: 'stack_finished', numerator: 'export', field: 'sessions' },
+	// Denominator is every session, so it reads against `pageview` rather than a
+	// stack event. `field: 'sessions'` applies to both sides, so this is the
+	// bucket's distinct sessions over the bucket's exporting sessions.
+	session_export_rate: { denominator: 'pageview', numerator: 'export', field: 'sessions' },
 };
 const conversionOf = (key) => CONVERSION_METRICS[key] || null;
 const activeConversion = computed(() => conversionOf(chartMetric.value));
@@ -731,7 +762,7 @@ function currentRangeMs() {
 		case '24h': return { from: now - 24 * 3600 * 1000, to: now };
 		case '7d':  return { from: now - 7 * 24 * 3600 * 1000, to: now };
 		case '30d': return { from: now - 30 * 24 * 3600 * 1000, to: now };
-		case 'all': return { from: null, to: null };
+		case '90d': return { from: now - 90 * 24 * 3600 * 1000, to: now };
 		case 'custom': {
 			if (!customFrom.value || !customTo.value) return { from: null, to: null };
 			const from = new Date(customFrom.value + 'T00:00:00').getTime();
@@ -1473,13 +1504,24 @@ const tooltipStyle = computed(() => {
 }
 .btn-refresh:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.totals { display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap; }
+/* Grid, not flex: flex sized every box to its own label, so one long title
+   like "Sessions with an export" made a box twice the width of its neighbours
+   and left a ragged second row. Equal columns that wrap instead. */
+.totals {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+	gap: 0.75rem; margin-bottom: 1.5rem;
+}
 .stat {
-	background: #f7f7f7; padding: 12px 20px; border-radius: 6px;
-	min-width: 120px;
+	background: #f7f7f7; padding: 12px 16px; border-radius: 6px;
+	min-width: 0;
 	text-align: left;
 	font: inherit; color: inherit;
 	border: 2px solid transparent;
+	/* Column + margin-top:auto on the value lines every figure up along the
+	   bottom of the row, however many lines its title took. Grid stretches the
+	   cells to equal height, so no min-height guess is needed. */
+	display: flex; flex-direction: column;
 }
 button.stat {
 	cursor: pointer;
@@ -1489,11 +1531,17 @@ button.stat:hover { background: #eee; }
 button.stat.active {
 	background: #eaf5e5; border-color: #8CCF7E;
 }
+/* Wraps, and reserves two lines, so every value in the row sits on the same
+   baseline whether its title is "Sessions" or "Sessions with an export". */
+/* Block, not flex: as a flex container the "?" became its own flex item and
+   dropped to a line of its own as soon as the title wrapped. Inline-block keeps
+   it tucked against the last word. */
 .stat-label {
-	font-size: 11px; text-transform: uppercase; color: #666; margin-bottom: 2px;
-	display: flex; align-items: center; gap: 4px;
+	font-size: 11px; text-transform: uppercase; color: #666; margin-bottom: 4px;
+	display: block; line-height: 1.25;
 }
-.stat-value { font-size: 22px; font-weight: bold; color: #111; }
+.stat-label .info-icon { margin-left: 4px; vertical-align: -2px; }
+.stat-value { font-size: 22px; font-weight: bold; color: #111; margin-top: auto; }
 .stat-sub { font-size: 11px; color: #666; margin-top: 2px; }
 
 /* Pricing poll. The bar cell is the widest column so the distribution reads
