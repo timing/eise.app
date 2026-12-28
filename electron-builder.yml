@@ -82,6 +82,19 @@ mac:
         - arm64
 
 win:
+  # There is no signtool.exe on a Mac, so signing is delegated to the hook in
+  # scripts/sign-windows.mjs, which drives jsign against Certum's cloud HSM.
+  # The hook REFUSES to run without credentials rather than quietly producing an
+  # unsigned installer; EISE_WIN_SIGN_SKIP=1 opts out deliberately for a local
+  # test build. See WINDOWS_SIGNING.md.
+  signtoolOptions:
+    sign: ./scripts/sign-windows.mjs
+    # Left unset, electron-builder defaults to ["sha1", "sha256"] and calls the
+    # hook TWICE per file, the second time as a nested signature. Windows has
+    # not accepted SHA-1 Authenticode since 2016, so that second round trip to
+    # Certum would buy nothing and double the signing time.
+    signingHashAlgorithms:
+      - sha256
   target:
     - target: nsis
       arch:
@@ -129,3 +142,11 @@ nsis:
   oneClick: true
   perMachine: false
   include: electron/build-resources/installer.nsh
+  # Because artifactName contains ${arch} and two archs are listed above,
+  # electron-builder would otherwise build THREE installers: one per arch, plus
+  # a combined Eise-<version>-win.exe holding both (NsisTarget.finishBuild).
+  # That combined one was ~367 MB in the 2026.12.09 release and nothing links
+  # it: pages/download.vue offers only win-x64 and win-arm64, and no other file
+  # in the repo mentions it. It cost build time, signing round trips and
+  # release upload bandwidth for a file no user could reach.
+  buildUniversalInstaller: false

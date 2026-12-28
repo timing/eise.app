@@ -34,6 +34,10 @@ electron-dist/
 
 config/sentry-env.sh
 
+# Certum code signing credentials. The TOTP seed in here can mint signatures
+# as Eise, and this repo is public.
+config/certum-env.sh
+
 # GSC service account key (never commit)
 config/eise-app-*.json
 config/gsc-key.json
