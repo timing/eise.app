@@ -1145,7 +1145,7 @@ watch(exportResizePercent, () => {
 function openPublishModal(source) {
 	publishCanvas.value = canvas?.value || null;
 	publishMetadata.value = buildExportMetadata();
-	track('publish_open', { source: source || 'toolbar', pipeline: publishMetadata.value.pipeline });
+	track('publish_open', { ...getTrackingContext(), source: source || 'toolbar', pipeline: publishMetadata.value.pipeline });
 	// Remembered so the modal's secondary button can put the export flow back
 	// rather than dumping the user on the bare image mid-export.
 	publishFromExport.value = source === 'export_popup';
@@ -1321,7 +1321,7 @@ const downloadCanvasAsPNG = async () => {
 		sourceCanvas = tmp;
 	}
 
-	track('export', { type: 'processed', format: 'png', bit_depth: 8, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 8, resize_percent: percent });
 	// Blob rather than the old toDataURL: metadata is spliced into the encoded
 	// bytes, and a base64 data URL would have to be decoded to get at them.
 	const blob = await new Promise(resolve => sourceCanvas.toBlob(resolve, 'image/png'));
@@ -1346,7 +1346,7 @@ const downloadUnprocessedPNG = async () => {
 	const percent = clampExportPercent();
 	const source = percent < 100 ? image16.resize(percent / 100) : image16;
 
-	track('export', { type: 'unprocessed', format: 'png', bit_depth: 16, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'unprocessed', format: 'png', bit_depth: 16, resize_percent: percent });
 	try {
 		const filename = exportFilename.value || inputFilename.value || 'eise_app';
 		await download16BitPNG(
@@ -1380,7 +1380,7 @@ const downloadComparisonVideo = async () => {
 			captureProcessedImage(processedBlob);
 		}
 
-		track('export', { type: 'comparison_video', format: 'mp4', bit_depth: null });
+		track('export', { ...getTrackingContext(), type: 'comparison_video', format: 'mp4', bit_depth: null });
 
 		const videoBlob = await generateComparisonVideo($ffmpeg, $loadFFmpeg, (status) => {
 			exportProgress.value = status;
@@ -1411,7 +1411,7 @@ const downloadComparisonVideo = async () => {
 const downloadCroppedSer = () => {
 	if (!props.croppedSerData) return;
 
-	track('export', { type: 'cropped_ser', format: 'ser', bit_depth: null });
+	track('export', { ...getTrackingContext(), type: 'cropped_ser', format: 'ser', bit_depth: null });
 	const url = URL.createObjectURL(props.croppedSerData.blob);
 	const a = document.createElement('a');
 	a.href = url;
@@ -1431,7 +1431,7 @@ const download16BitProcessedPNG = async () => {
 	const percent = clampExportPercent();
 	const source = percent < 100 ? sharpenedImage16.resize(percent / 100) : sharpenedImage16;
 
-	track('export', { type: 'processed', format: 'png', bit_depth: 16, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 16, resize_percent: percent });
 	try {
 		const filename = exportFilename.value || inputFilename.value || 'eise_app';
 		await download16BitPNG(
