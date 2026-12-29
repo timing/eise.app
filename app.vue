@@ -32,6 +32,7 @@ const {
 const { track, trackHumanInteraction } = useTracking();
 const {
 	getTrackingContext,
+	getFrameBudgetProps,
 	getStackSnapshotProps,
 	getInputFilename,
 	getSelectedFileContext,
@@ -68,6 +69,10 @@ function stackStartProps() {
 		...getTrackingContext(),
 		filename: filename ? String(filename).slice(0, 200) : undefined,
 		...deviceBaselineProps(),
+		// max_frames / lite_mode: the frame budget in force, needed to size the
+		// two competing memory allocations apart when a mobile tab is killed
+		// mid-stack. See setFrameBudget in useProcessingState for why.
+		...getFrameBudgetProps(),
 	};
 }
 const router = useRouter();

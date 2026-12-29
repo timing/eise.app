@@ -529,6 +529,7 @@ const {
 	setShowApChecker: setSharedShowApChecker,
 	setSurfaceMode: setSharedSurfaceMode,
 	setApSpacingScale: setSharedApSpacingScale,
+	setFrameBudget: setSharedFrameBudget,
 	setPixfrac: setSharedPixfrac,
 	getTrackingContext,
 	setSelectedFileContext,
@@ -834,6 +835,11 @@ watch(surfaceMode, (val) => setSharedSurfaceMode(val), { immediate: true });
 // Sync the EFFECTIVE value, so lite mode's floor reaches useStacker without the
 // slider position lying about what will actually run.
 watch(effectiveApSpacingScale, (val) => setSharedApSpacingScale(val), { immediate: true });
+// The EFFECTIVE values, not the raw controls: lite mode caps maxFrames at 100
+// regardless of what the number field says, and that cap is the number the
+// memory analysis needs. liteMode (not liteModeClient) is the real flag;
+// liteModeClient only exists to avoid a hydration mismatch in the template.
+watch([effectiveMaxFrames, liteMode], ([frames, lite]) => setSharedFrameBudget(frames, lite), { immediate: true });
 // Effective pixfrac: bicubic method uses 1.0, drizzle method uses user value
 const effectivePixfrac = computed(() => drizzleMethod.value === 'drizzle' ? pixfrac.value : 1.0);
 // Migrate old drizzleMode setting to new drizzleMethod

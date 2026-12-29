@@ -57,6 +57,18 @@ const apPatchOverride = ref(null);
 const apSpacingScale = ref(1);
 // null = not yet read from the URL (see getApSliceLimit), 0 = slicing off.
 const apSliceLimit = ref(null);
+// The frame budget actually in force for this run, mirrored here purely so
+// stack_start can report it. -1 means the cap is switched off (unlimited).
+//
+// Why it is worth reporting: when a memory-constrained browser kills the tab
+// mid-stack, the two candidate allocations are both sized by this number but
+// sized DIFFERENTLY. Pass 1 holds max(2, min(50, ceil(maxFrames / 10)))
+// full-resolution RGBA samples for crop detection
+// (useMediabunnyReader.js:465), while Pass 2 retains up to maxFrames of them.
+// Without the cap recorded alongside the frame size, the two cannot be told
+// apart afterwards, and the fix for one is not the fix for the other.
+const frameBudget = ref(null);
+const liteModeActive = ref(null);
 const pixfrac = ref(1.0);
 
 // Tracking context for analytics
@@ -293,6 +305,23 @@ export function useProcessingState() {
         return apPatchSize.value;
     }
 
+    function setFrameBudget(maxFrames, liteMode) {
+        const n = Number(maxFrames);
+        // -1 is meaningful (cap disabled), so only garbage becomes null.
+        frameBudget.value = Number.isFinite(n) ? Math.round(n) : null;
+        liteModeActive.value = typeof liteMode === 'boolean' ? liteMode : null;
+    }
+
+    // Spread onto stack_start only, never onto getTrackingContext: that rides
+    // every stack_ping, and a 2s heartbeat does not need to repeat a setting
+    // that cannot change mid-run.
+    function getFrameBudgetProps() {
+        const out = {};
+        if (frameBudget.value !== null) out.max_frames = frameBudget.value;
+        if (liteModeActive.value !== null) out.lite_mode = liteModeActive.value;
+        return out;
+    }
+
     function setApSpacingScale(value) {
         const n = Number(value);
         // Clamp: below 1 would densify past the tuned default (untested, and the
@@ -525,6 +554,8 @@ export function useProcessingState() {
         apSpacingScale,
         setApSpacingScale,
         getApSpacingScale,
+        setFrameBudget,
+        getFrameBudgetProps,
         getApSliceLimit,
         pixfrac,
         setPixfrac,
