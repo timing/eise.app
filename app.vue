@@ -1555,7 +1555,6 @@ button:hover, a.button:hover {
 	text-decoration: none;
 	/* The global `a` rule underlines every link; a nav list is not prose. */
 	border: none;
-	border-left: 2px solid transparent;
 }
 .docs-layout .toc-rail nav a:hover {
 	color: var(--eise-bright);
@@ -1563,7 +1562,6 @@ button:hover, a.button:hover {
 }
 .docs-layout .toc-rail nav a.active {
 	color: var(--eise-gilt-lt);
-	border-left-color: var(--eise-gilt);
 	background: rgba(217, 169, 74, 0.08);
 }
 @media (max-width: 900px) {
