@@ -36,6 +36,15 @@
 					<option value="image">Sent their stack</option>
 				</select>
 			</div>
+			<div class="control">
+				<label>
+					<input type="checkbox" v-model="includeAdmin" @change="onIncludeAdminChange" />
+					Include admin
+				</label>
+			</div>
+			<button class="btn-refresh" @click="fetchFeedback" :disabled="loading">
+				{{ loading ? 'Loading…' : 'Refresh' }}
+			</button>
 		</div>
 
 		<section>
@@ -143,6 +152,10 @@ const { apiBase, authHeader, logout } = inject('adminAuth');
 
 const RANGE_STORAGE_KEY = 'eise-admin-ratings-range';
 const SITE_STORAGE_KEY = 'eise-admin-ratings-site';
+// Remembered, unlike the same toggle on the traffic pages. There it answers a
+// one-off question about a number; here it decides whether your own reports
+// exist at all, and testing on your own phone is the normal way to produce one.
+const ADMIN_STORAGE_KEY = 'eise-admin-ratings-include-admin';
 
 // Feedback runs to tens per quarter, so the useful default range is much wider
 // than the other admin tabs and "all" is a normal view rather than an extreme.
@@ -180,6 +193,7 @@ const sites = ref([]);
 const siteId = ref(BOTH_SITES);
 const rangeKey = ref('90d');
 const only = ref('');
+const includeAdmin = ref(false);
 
 const allItems = ref([]);
 const loading = ref(false);
@@ -233,6 +247,7 @@ onMounted(async () => {
 	const storedRange = localStorage.getItem(RANGE_STORAGE_KEY);
 	if (storedRange && ranges.find(r => r.key === storedRange)) rangeKey.value = storedRange;
 	const storedSite = localStorage.getItem(SITE_STORAGE_KEY);
+	includeAdmin.value = localStorage.getItem(ADMIN_STORAGE_KEY) === '1';
 	await fetchSites();
 	if (storedSite === BOTH_SITES || (storedSite && sites.value.find(s => s.site_id === storedSite))) {
 		siteId.value = storedSite;
@@ -248,6 +263,11 @@ onBeforeUnmount(() => {
 
 function onSiteChange() {
 	localStorage.setItem(SITE_STORAGE_KEY, siteId.value);
+	fetchFeedback();
+}
+
+function onIncludeAdminChange() {
+	localStorage.setItem(ADMIN_STORAGE_KEY, includeAdmin.value ? '1' : '0');
 	fetchFeedback();
 }
 
@@ -296,6 +316,7 @@ async function fetchFeedback() {
 			from: String(from),
 			to: String(to),
 			limit: String(LIMIT),
+			include_admin: includeAdmin.value ? '1' : '0',
 		});
 		const body = await apiFetch(`/admin/analytics/stack-feedback?${params}`);
 		allItems.value = body.items || [];
@@ -391,6 +412,10 @@ function mailto(r) {
 .control select {
 	padding: 6px 10px; font-size: 13px; border: 1px solid #ccc; border-radius: 4px;
 	background: white; min-width: 160px;
+}
+.btn-refresh {
+	padding: 8px 16px; border: 1px solid #ccc; background: #fefefe; border-radius: 5px;
+	font-size: 13px; cursor: pointer;
 }
 .range-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
 .range-buttons button {
