@@ -2,14 +2,6 @@
 	<div>
 		<div class="controls">
 			<div class="control">
-				<label>Site</label>
-				<select v-model="siteId" @change="onSiteChange">
-					<option v-for="s in sites" :key="s.site_id" :value="s.site_id">
-						{{ s.site_id }} ({{ s.events }})
-					</option>
-				</select>
-			</div>
-			<div class="control">
 				<label>Range</label>
 				<div class="range-buttons">
 					<button v-for="r in ranges" :key="r.key"
@@ -73,8 +65,14 @@
 			<p class="footnote">
 				Clicks on a link to {{ donateHost }}, by the day they happened. A click is
 				not a donation: what people pay is only visible on Buy Me a Coffee itself,
-				which reports nothing back here. Hover a day for the visitor count behind it.
+				which reports nothing back here. Each bar stacks the desktop app on top of
+				the website. Hover a day for the visitor count behind it.
 			</p>
+			<div class="chart-legend">
+				<span v-for="s in SURFACES" :key="s.id" class="legend-item">
+					<span class="legend-swatch" :class="s.className"></span>{{ s.label }}
+				</span>
+			</div>
 			<div class="chart-wrap" @mouseleave="hoverIdx = null">
 				<svg :width="chartW" :height="chartH" class="chart-svg">
 					<line v-for="(t, i) in yTicks" :key="'g' + i"
@@ -83,8 +81,8 @@
 						:x="pad.left - 6" :y="t.y + 4" class="chart-axis-label" text-anchor="end">{{ t.label }}</text>
 					<text v-for="(t, i) in xTicks" :key="'xl' + i"
 						:x="t.x" :y="chartH - pad.bottom + 16" class="chart-axis-label" text-anchor="middle">{{ t.label }}</text>
-					<path v-for="(b, i) in buckets" :key="'bar' + i"
-						:d="barPath(i)" class="chart-bar" />
+					<path v-for="seg in barShapes" :key="seg.key"
+						:d="seg.d" class="chart-bar" :class="seg.className" />
 					<!-- Full-height slots, so a one-click day is as easy to hover as a
 					     busy one and an empty day still answers "how many visitors". -->
 					<rect v-for="(b, i) in buckets" :key="'hit' + i"
@@ -96,7 +94,12 @@
 				</svg>
 				<div v-if="hoverIdx !== null" class="chart-tooltip" :style="tooltipStyle">
 					<div class="tt-head">{{ longLabel(buckets[hoverIdx].ts) }}</div>
-					<div class="tt-row">
+					<div v-for="s in SURFACES" :key="s.id" class="tt-row">
+						<span class="legend-swatch" :class="s.className"></span>
+						<span class="tt-label">{{ s.label }}</span>
+						<span class="tt-value">{{ (buckets[hoverIdx].bySite[s.id] || 0).toLocaleString() }}</span>
+					</div>
+					<div class="tt-row tt-total">
 						<span class="tt-label">Donate clicks</span>
 						<span class="tt-value">{{ buckets[hoverIdx].clicks.toLocaleString() }}</span>
 					</div>
@@ -121,20 +124,23 @@
 				The page the click happened on. This is as precise as the data gets: a page
 				can carry several links to the same URL (the header button, the footer, the
 				export modal), and they all record the same click, so a page is a placement
-				only where it holds one link.
+				only where it holds one link. The website and the desktop app share their
+				routes, so each one is listed per surface.
 			</p>
 			<table class="stats-table">
 				<thead>
 					<tr>
 						<th>Page</th>
+						<th>Where</th>
 						<th>Clicks</th>
 						<th>Sessions</th>
 						<th>Share</th>
 					</tr>
 				</thead>
 				<tbody>
-					<tr v-for="row in byPath" :key="row.path">
+					<tr v-for="row in byPath" :key="row.site_id + row.path">
 						<td class="mono">{{ row.path || '(none)' }}</td>
+						<td>{{ surfaceLabel(row.site_id) }}</td>
 						<td>{{ Number(row.clicks).toLocaleString() }}</td>
 						<td>{{ Number(row.sessions).toLocaleString() }}</td>
 						<td class="share-cell">
@@ -152,6 +158,7 @@
 				<thead>
 					<tr>
 						<th>When</th>
+						<th>Where</th>
 						<th>Page</th>
 						<th>Came from</th>
 						<th>Target</th>
@@ -160,6 +167,7 @@
 				<tbody>
 					<tr v-for="(row, i) in recent" :key="i">
 						<td class="mono">{{ formatTs(row.ts) }}</td>
+						<td>{{ surfaceLabel(row.site_id) }}</td>
 						<td class="mono">{{ row.path || '—' }}</td>
 						<td class="mono">{{ row.referrer_host || 'direct' }}</td>
 						<td class="mono">{{ row.url }}</td>
@@ -169,9 +177,10 @@
 		</section>
 
 		<p class="footnote">
-			The desktop app reports under <code>eise-electron</code>, the website under
-			<code>eise-prod</code>; switch sites above to see one or the other. The pricing
-			poll from /download lives on the Analytics tab.
+			Everything on this page counts the website (<code>eise-prod</code>) and the
+			desktop app (<code>eise-electron</code>) together: a coffee is a coffee
+			wherever the link was clicked. The pricing poll from /download lives on the
+			Analytics tab.
 		</p>
 	</div>
 </template>
@@ -182,8 +191,21 @@ import { ref, inject, onMounted, computed } from 'vue';
 const { apiBase, authHeader, logout } = inject('adminAuth');
 
 const RANGE_STORAGE_KEY = 'eise-admin-monetization-range';
-// Shared with /admin/analytics so the site selection persists across pages.
-const SITE_STORAGE_KEY = 'eise-admin-analytics-site';
+
+// Both surfaces, always. A donation click is the same event wherever it
+// happened, and splitting the page in two meant the desktop half was never
+// looked at. The endpoint takes them comma-separated and counts them as one.
+const SITES = 'eise-prod,eise-electron';
+
+// Drawn bottom-up, so the website is the base of every bar and the desktop
+// app is the lighter green stacked on it.
+const SURFACES = [
+	{ id: 'eise-prod',     label: 'Website',     className: 'is-web' },
+	{ id: 'eise-electron', label: 'Desktop app', className: 'is-desktop' },
+];
+function surfaceLabel(id) {
+	return SURFACES.find(s => s.id === id)?.label || id || '—';
+}
 
 const ranges = [
 	{ key: 'today', label: 'Today' },
@@ -201,8 +223,6 @@ const todayISO = isoDate(new Date());
 const customFrom = ref(todayISO);
 const customTo = ref(todayISO);
 
-const sites = ref([]);
-const siteId = ref('eise-prod');
 const rangeKey = ref('30d');
 const includeAdmin = ref(false);
 const loading = ref(false);
@@ -266,15 +286,17 @@ const buckets = computed(() => {
 	const byTs = new Map();
 	for (const row of visitorsDaily.value) {
 		byTs.set(Number(row.bucket_ts), {
-			ts: Number(row.bucket_ts), clicks: 0, sessions: 0,
+			ts: Number(row.bucket_ts), clicks: 0, sessions: 0, bySite: {},
 			visitors: Number(row.visitors) || 0,
 		});
 	}
 	for (const row of daily.value) {
 		const ts = Number(row.bucket_ts);
-		const slot = byTs.get(ts) || { ts, clicks: 0, sessions: 0, visitors: 0 };
-		slot.clicks = Number(row.clicks) || 0;
-		slot.sessions = Number(row.sessions) || 0;
+		const slot = byTs.get(ts) || { ts, clicks: 0, sessions: 0, visitors: 0, bySite: {} };
+		// One row per surface per day, so these accumulate rather than assign.
+		slot.bySite[row.site_id] = (slot.bySite[row.site_id] || 0) + (Number(row.clicks) || 0);
+		slot.clicks += Number(row.clicks) || 0;
+		slot.sessions += Number(row.sessions) || 0;
 		byTs.set(ts, slot);
 	}
 	return [...byTs.values()].sort((a, b) => a.ts - b.ts);
@@ -300,16 +322,20 @@ function slotX(i) { return pad.left + i * slotW.value; }
 function barX(i) { return slotX(i) + (slotW.value - barW.value) / 2; }
 function yAt(v) { return pad.top + plotH.value - (v / yMax.value) * plotH.value; }
 
-// Rounded at the value end only, square on the baseline. Below 4px of height
-// the radius is clamped to the bar so a 1-click day keeps a flat top edge
-// rather than turning into a lens.
-function barPath(i) {
-	const b = buckets.value[i];
-	if (!b.clicks) return '';
+// One path per surface per day, stacked from the baseline up in SURFACES
+// order. Only the topmost segment is rounded, so the two greens meet on a
+// straight edge and the bar still reads as one column.
+function segPath(i, from, to, rounded) {
 	const x = barX(i);
 	const w = barW.value;
-	const yTop = yAt(b.clicks);
-	const yBase = pad.top + plotH.value;
+	const yTop = yAt(to);
+	const yBase = yAt(from);
+	if (!rounded) {
+		return `M${x.toFixed(1)},${yBase.toFixed(1)} V${yTop.toFixed(1)}`
+			+ ` H${(x + w).toFixed(1)} V${yBase.toFixed(1)} Z`;
+	}
+	// Below 4px of height the radius is clamped to the segment so a 1-click
+	// day keeps a flat top edge rather than turning into a lens.
 	const r = Math.min(4, w / 2, yBase - yTop);
 	return `M${x.toFixed(1)},${yBase.toFixed(1)}`
 		+ ` V${(yTop + r).toFixed(1)}`
@@ -318,6 +344,25 @@ function barPath(i) {
 		+ ` A${r},${r} 0 0 1 ${(x + w).toFixed(1)},${(yTop + r).toFixed(1)}`
 		+ ` V${yBase.toFixed(1)} Z`;
 }
+
+const barShapes = computed(() => {
+	const out = [];
+	buckets.value.forEach((b, i) => {
+		const parts = SURFACES
+			.map(s => ({ s, v: b.bySite[s.id] || 0 }))
+			.filter(p => p.v > 0);
+		let acc = 0;
+		parts.forEach((p, k) => {
+			out.push({
+				key: `${b.ts}-${p.s.id}`,
+				className: p.s.className,
+				d: segPath(i, acc, acc + p.v, k === parts.length - 1),
+			});
+			acc += p.v;
+		});
+	});
+	return out;
+});
 
 const yTicks = computed(() =>
 	Array.from({ length: Y_STEPS + 1 }, (_, i) => {
@@ -375,35 +420,14 @@ function setRange(k) {
 	fetchAll();
 }
 
-function onSiteChange() {
-	try { localStorage.setItem(SITE_STORAGE_KEY, siteId.value); } catch {}
-	fetchAll();
-}
-
-async function fetchSites() {
-	try {
-		const res = await fetch(`${apiBase}/admin/analytics/sites`, {
-			headers: { Authorization: authHeader.value },
-			credentials: 'include',
-		});
-		if (res.status === 401) return logout();
-		if (!res.ok) return;
-		sites.value = (await res.json()).items || [];
-		if (sites.value.length && !sites.value.some(s => s.site_id === siteId.value)) {
-			siteId.value = sites.value[0].site_id;
-		}
-	} catch {}
-}
-
 async function fetchAll() {
-	if (!siteId.value) return;
 	loading.value = true;
 	error.value = '';
 	hoverIdx.value = null;
 	try {
 		const { from, to } = currentRangeMs();
 		const params = new URLSearchParams();
-		params.set('site_id', siteId.value);
+		params.set('site_id', SITES);
 		params.set('include_admin', includeAdmin.value ? '1' : '0');
 		if (from != null && to != null) {
 			params.set('from', String(from));
@@ -434,10 +458,7 @@ onMounted(async () => {
 	try {
 		const saved = JSON.parse(localStorage.getItem(RANGE_STORAGE_KEY) || 'null');
 		if (saved && ranges.some(r => r.key === saved.rangeKey)) rangeKey.value = saved.rangeKey;
-		const savedSite = localStorage.getItem(SITE_STORAGE_KEY);
-		if (savedSite) siteId.value = savedSite;
 	} catch {}
-	await fetchSites();
 	await fetchAll();
 });
 </script>
@@ -486,9 +507,20 @@ onMounted(async () => {
 .chart-svg { max-width: 100%; }
 .chart-grid { stroke: #eee; stroke-width: 1; }
 .chart-axis-label { font-size: 10px; fill: #888; }
-/* The admin green reads as decoration at #8CCF7E; the bars carry the data, so
-   they take the darker step the desktop adoption ramp already uses. */
-.chart-bar { fill: #2f7434; }
+/* The admin green reads as decoration at #8CCF7E; the website bars carry the
+   data, so they take the darker step the desktop adoption ramp already uses.
+   The desktop app sits on top in the lighter admin green, which is far enough
+   apart to read as a second series without leaving the one hue. */
+.chart-bar.is-web { fill: #2f7434; }
+.chart-bar.is-desktop { fill: #8CCF7E; }
+.chart-legend { display: flex; gap: 14px; margin: 0 0 6px; font-size: 12px; color: #555; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch {
+	width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: 0 0 auto;
+}
+.legend-swatch.is-web { background: #2f7434; }
+.legend-swatch.is-desktop { background: #8CCF7E; }
+.tt-total { border-top: 1px solid #eee; margin-top: 4px; padding-top: 4px; font-weight: bold; }
 .chart-hit { fill: transparent; }
 .chart-hover-band { fill: rgba(47, 116, 52, 0.07); pointer-events: none; }
 /* Pinned to the svg's own width: the tooltip is positioned as a percentage

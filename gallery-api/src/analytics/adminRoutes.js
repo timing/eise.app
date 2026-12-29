@@ -1276,8 +1276,13 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
   // What this answers is which pages send people there and how often, which
   // is the half that is ours to change.
   app.get('/monetization', async c => {
-    const site = siteId(c);
-    if (!site) return c.json({ error: 'site_id required' }, 400);
+    // Both surfaces at once. A coffee is a coffee whether the link was
+    // clicked in the browser or in the desktop app, and reading them apart
+    // meant the desktop half was never read at all. Still a list rather than
+    // a hardcoded pair, so a single site_id keeps working.
+    const sites = siteIdList(c);
+    if (!sites.length) return c.json({ error: 'site_id required' }, 400);
+    const siteIn = `site_id IN (${sites.map(() => '?').join(', ')})`;
     const { from, to } = parseRange(c);
     const inc = includeAdmin(c);
     const incBots = includeBots(c);
@@ -1298,16 +1303,20 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
     const dailyStmt = {
       sql: `
         SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
+               -- Which surface the click came from, so the chart can stack
+               -- the desktop app on top of the website instead of hiding it
+               -- inside one bar.
+               site_id,
                COUNT(*) AS clicks,
                COUNT(DISTINCT session_id) AS sessions
         FROM events
-        WHERE site_id = ? AND ts >= ? AND ts < ?
+        WHERE ${siteIn} AND ts >= ? AND ts < ?
           ${donateFilter}
           ${guard}${osF.sql}
-        GROUP BY bucket_ts
+        GROUP BY bucket_ts, site_id
         ORDER BY bucket_ts ASC
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args],
+      args: [...sites, from, to, ...guardArgs, ...osF.args],
     };
 
     // The denominator, per bucket. Without it a quiet week and a week where
@@ -1317,13 +1326,13 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
         SELECT (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,
                COUNT(DISTINCT visitor_hash) AS visitors
         FROM events
-        WHERE site_id = ? AND event_name = 'pageview'
+        WHERE ${siteIn} AND event_name = 'pageview'
           AND ts >= ? AND ts < ?
           ${guard}${osF.sql}
         GROUP BY bucket_ts
         ORDER BY bucket_ts ASC
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args],
+      args: [...sites, from, to, ...guardArgs, ...osF.args],
     };
 
     // Which page the click came from. This is as fine-grained as the data
@@ -1333,17 +1342,20 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
     const byPathStmt = {
       sql: `
         SELECT COALESCE(path, '') AS path,
+               -- The same route exists on both surfaces, so the page alone
+               -- no longer identifies a placement.
+               site_id,
                COUNT(*) AS clicks,
                COUNT(DISTINCT session_id) AS sessions
         FROM events
-        WHERE site_id = ? AND ts >= ? AND ts < ?
+        WHERE ${siteIn} AND ts >= ? AND ts < ?
           ${donateFilter}
           ${guard}${osF.sql}
-        GROUP BY path
+        GROUP BY path, site_id
         ORDER BY clicks DESC
         LIMIT 100
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args],
+      args: [...sites, from, to, ...guardArgs, ...osF.args],
     };
 
     // Range totals, separate from the daily rows because distinct visitors
@@ -1353,11 +1365,11 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
         SELECT COUNT(DISTINCT visitor_hash) AS visitors,
                COUNT(DISTINCT session_id) AS sessions
         FROM events
-        WHERE site_id = ? AND event_name = 'pageview'
+        WHERE ${siteIn} AND event_name = 'pageview'
           AND ts >= ? AND ts < ?
           ${guard}${osF.sql}
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args],
+      args: [...sites, from, to, ...guardArgs, ...osF.args],
     };
 
     const donorsStmt = {
@@ -1366,11 +1378,11 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
                COUNT(DISTINCT session_id) AS sessions,
                COUNT(DISTINCT visitor_hash) AS visitors
         FROM events
-        WHERE site_id = ? AND ts >= ? AND ts < ?
+        WHERE ${siteIn} AND ts >= ? AND ts < ?
           ${donateFilter}
           ${guard}${osF.sql}
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args],
+      args: [...sites, from, to, ...guardArgs, ...osF.args],
     };
 
     // Did the clicker get anything out of the app first? A donation click
@@ -1391,28 +1403,28 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
                          WHERE x.session_id = e.session_id
                            AND x.event_name = 'export' AND x.ts <= e.ts) AS exported
           FROM events e
-          WHERE e.site_id = ? AND e.ts >= ? AND e.ts < ?
+          WHERE e.site_id IN (${sites.map(() => '?').join(', ')}) AND e.ts >= ? AND e.ts < ?
             AND e.event_name = 'click_ext'
             AND json_extract(e.props_json, '$.url') LIKE 'https://${DONATE_HOST}%'
             AND (? = 1 OR COALESCE(e.role, '') != 'admin')
             AND (? = 1 OR e.bot IS NULL)
         )
       `,
-      args: [site, from, to, ...guardArgs],
+      args: [...sites, from, to, ...guardArgs],
     };
 
     const recentStmt = {
       sql: `
-        SELECT ts, path, referrer_host,
+        SELECT ts, site_id, path, referrer_host,
                json_extract(props_json, '$.url') AS url
         FROM events
-        WHERE site_id = ? AND ts >= ? AND ts < ?
+        WHERE ${siteIn} AND ts >= ? AND ts < ?
           ${donateFilter}
           ${guard}${osF.sql}
         ORDER BY ts DESC
         LIMIT ?
       `,
-      args: [site, from, to, ...guardArgs, ...osF.args, limitArg(c, 50)],
+      args: [...sites, from, to, ...guardArgs, ...osF.args, limitArg(c, 50)],
     };
 
     // One round trip. Each extra statement is another chance to roll one of
@@ -1423,7 +1435,7 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
     );
 
     return c.json({
-      site_id: site,
+      site_ids: sites,
       range: { from, to },
       bucket_ms: bucketMs,
       donate_host: DONATE_HOST,
