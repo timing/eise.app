@@ -7,6 +7,7 @@ import { useStacker } from '@/composables/useStacker';
 import { useComparisonExport } from '@/composables/useComparisonExport';
 import { useWebGpuAnalyzeWorker } from '@/composables/useWebGpuAnalyzeWorker';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
+import { useLiteMemoryLimits } from '@/composables/useLiteMemoryLimits';
 import { computePreCropRegion } from '@/composables/useDebayerReader';
 import { resetPass2Counters, bumpPass2Packet, bumpPass2Frame, bumpPass2Batch, setPass2QueueSize, getPass2Counters } from '@/composables/useProcessingState';
 
@@ -462,9 +463,40 @@ export function useMediabunnyReader() {
 			// Scale sample count with the user's frame cap: ~10% of maxFrames, min 2, cap 50.
 			// At maxFrames=7 (mobile) we sample 2 keyframes instead of 50 — the crop-detection
 			// medians work fine on any count ≥ 2, and Pass 1 finishes in a fraction of the time.
-			const SAMPLE_SIZE = maxFrames > 0
+			let SAMPLE_SIZE = maxFrames > 0
 				? Math.max(2, Math.min(50, Math.ceil(maxFrames / 10)))
 				: 50;
+			// The count above knows nothing about frame SIZE, and every sample is
+			// held as full-resolution RGBA until crop detection finishes: 8.3MB
+			// at 1080p, 33.2MB at 4K. Ten 4K samples is a third of a gigabyte
+			// alive at once, on top of the decoder's own surfaces.
+			//
+			// Only devices that cannot afford that are capped, so every machine
+			// running this happily today keeps the exact sample count it has
+			// now. The gate is deliberately narrow: `deviceMemory` is absent on
+			// Safari, and treating absent as low would quietly re-cut every Mac.
+			// A quarter of the lite-mode estimate, because the reservoir is one
+			// of several live allocations in Pass 1, not the only one. The
+			// RESTRICTIVE (iOS) estimate is used on Android too: that platform's
+			// 1.5x allowance was tuned for frames retained steadily through Pass
+			// 2, and this is a short burst of very large typed arrays, which is
+			// the pattern that fails hardest. Using Android's own number moved a
+			// 4K run from 10 samples to 9, which is churn, not a fix.
+			const RESERVOIR_SHARE = 0.25;
+			const reportedMemoryGb = typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number'
+				? navigator.deviceMemory
+				: null;
+			const memoryConstrained = isMobile || (reportedMemoryGb !== null && reportedMemoryGb <= 4);
+			if (memoryConstrained && trackWidth > 0 && trackHeight > 0) {
+				const { estimateAvailableMemory } = useLiteMemoryLimits();
+				const budgetBytes = estimateAvailableMemory('ios') * 1024 * 1024 * RESERVOIR_SHARE;
+				const bytesPerSample = trackWidth * trackHeight * 4;
+				const affordable = Math.max(2, Math.floor(budgetBytes / bytesPerSample));
+				if (affordable < SAMPLE_SIZE) {
+					addLog(`Crop-detection samples capped for memory: ${affordable} instead of ${SAMPLE_SIZE} (${Math.round(bytesPerSample / 1048576)}MB per ${trackWidth}x${trackHeight} sample, ${Math.round(budgetBytes / 1048576)}MB budget).`);
+					SAMPLE_SIZE = affordable;
+				}
+			}
 			// rawSamples is hoisted above the outer try so the error path can see
 			// whatever Pass 1 managed to collect.
 			let pass1Count = 0;
