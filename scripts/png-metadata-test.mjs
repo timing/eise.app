@@ -167,6 +167,24 @@ const bicubicDown = formatSettings({ drizzle_scale: 1, drizzle_requested: 'bicub
 check('bicubic downgrade keeps one row', bicubicDown.some(r => r.label === 'Drizzle requested')
 	&& !bicubicDown.some(r => r.label === 'Pixfrac requested'));
 
+// Records written before the post-processor pruned its own sharpening keys
+// carry every method's sliders. Only the one that ran should show.
+const bandsRow = formatSettings({
+	applied: true, advancedSharpen: true, sharpeningMethod: 'bands',
+	waveletBands: [2.5, 11.5, 1.3, 1, 1], deconvRadius: 0.6,
+	waveletsRadius: 0.6, waveletsAmount: 9.8, usmRadius: 0.5, usmAmount: 0,
+	postNoiseReduction: 3,
+});
+const bandLabels = bandsRow.map(r => r.label);
+check('band run hides wavelet tab sliders', !bandLabels.some(l => l.startsWith('Wavelet r') || l.startsWith('Wavelet a')));
+check('band run hides unsharp sliders', !bandLabels.some(l => l.startsWith('Unsharp')));
+check('band run keeps its own gains', bandLabels.includes('Wavelet band gains'));
+check('band run keeps deconvolution', bandLabels.includes('Deconvolution radius'));
+check('noise reduction is not sharpening', bandLabels.includes('Noise reduction (post)'));
+const usmRow = formatSettings({ applied: true, sharpeningMethod: 'usm', usmAmount: 2, waveletsAmount: 9.8, deconvRadius: 0.6 });
+check('unsharp run hides the other two', usmRow.map(r => r.label).join() === 'Sharpening,Unsharp amount');
+check('method reads as the tab name', usmRow[0].value === 'unsharp mask');
+
 const postRows = formatSettings({ applied: true, gain: 1.4, rgbAligned: 'auto', redShift: { x: 1, y: 0 }, futureKey: 7 });
 check('applied flag hidden', !postRows.some(r => r.label === 'applied'));
 check('nested object skipped', !postRows.some(r => r.value === '[object Object]'));

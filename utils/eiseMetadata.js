@@ -236,6 +236,15 @@ const DRIZZLE_REQUEST_LABEL = {
 	drizzle: 'pixfrac drizzle',
 };
 
+// The panel's tab names, so a row reads as the control the user actually used.
+const SHARPENING_LABEL = {
+	wavelets: 'wavelets',
+	usm: 'unsharp mask',
+	deconv: 'deconvolution',
+	bands: 'wavelet bands',
+	none: 'none',
+};
+
 const SETTING_UNITS = {
 	quality_percent: '%',
 	rotation: '°',
@@ -264,6 +273,20 @@ export function formatSettings(settings) {
 	if (!downgraded) hidden.add('drizzle_requested');
 	if (!downgraded || settings.drizzle_requested !== 'drizzle') hidden.add('pixfrac_requested');
 
+	// The panel keeps every sharpening method's sliders alive behind its tabs,
+	// and records that predate the recorder's own pruning carry all of them. A
+	// run that band-sharpened would otherwise read as wavelets, unsharp mask
+	// and deconvolution applied together, which the pipeline never does.
+	if (settings.sharpeningMethod !== undefined || settings.advancedSharpen) {
+		const method = settings.advancedSharpen ? 'bands' : settings.sharpeningMethod;
+		// Advanced mode drives the bands from the per-band gains, so the simple
+		// tab's radius/amount pair is inert there; deconvolution runs alongside
+		// the bands, and alone in its own tab.
+		if (method !== 'wavelets') hidden.add('waveletsRadius').add('waveletsAmount');
+		if (method !== 'usm') hidden.add('usmRadius').add('usmAmount').add('usmThreshold');
+		if (method !== 'bands' && method !== 'deconv') hidden.add('deconvRadius').add('deconvIterations');
+	}
+
 	// Output size reads as one fact, not two columns.
 	if (settings.output_width && settings.output_height) {
 		rows.push({ label: 'Output size', value: `${settings.output_width} × ${settings.output_height}` });
@@ -275,6 +298,7 @@ export function formatSettings(settings) {
 		if (typeof raw === 'boolean') value = raw ? 'yes' : 'no';
 		else if (key === 'drizzle_scale') value = drizzled ? `${raw}×` : 'off';
 		else if (key === 'drizzle_requested') value = DRIZZLE_REQUEST_LABEL[raw] || raw;
+		else if (key === 'sharpeningMethod') value = SHARPENING_LABEL[raw] || raw;
 		// Per-band settings are arrays of five. Checked before the object test
 		// below, which would otherwise drop them from the display entirely.
 		else if (Array.isArray(raw)) value = raw.join(' / ');
