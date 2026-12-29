@@ -141,9 +141,26 @@
       };
       if (props) body.props = props;
       if (installId) body.user_id = installId;
-      // Blob with explicit JSON MIME so the server parses it identically to
-      // fetch()-posted events.
-      var blob = new Blob([JSON.stringify(body)], { type: 'application/json' });
+      // text/plain, NOT application/json, and the difference is the whole
+      // reason this function works at all.
+      //
+      // The endpoint is cross-origin: the page is eise.app, the collector is
+      // gallery.eise.app. application/json is not a CORS-safelisted request
+      // content type, so it turns the POST into a preflighted request. A
+      // preflight needs an OPTIONS round trip, and sendBeacon fires exactly
+      // when the page is being torn down or frozen, so WebKit refuses it.
+      // text/plain is safelisted, so the POST goes out as a simple request
+      // with no preflight.
+      //
+      // This was not theoretical. Before the change, iOS was delivering this
+      // beacon on a tiny fraction of the jobs where desktop delivered it,
+      // while iOS pings showed the page genuinely going hidden at least as
+      // often as anywhere else. The handler was running; only the beacon was
+      // missing.
+      //
+      // The server does not care: Hono's c.req.json() parses the body text
+      // and never looks at Content-Type (gallery-api/src/analytics/routes.js).
+      var blob = new Blob([JSON.stringify(body)], { type: 'text/plain;charset=UTF-8' });
       return navigator.sendBeacon(endpoint + '/event', blob);
     } catch (e) {
       return false;
