@@ -623,6 +623,18 @@ export function useMediabunnyReader() {
 			const TOTAL_BUDGET_MS = isMobile ? 20_000 : 10_000;
 			const PROBE_REQUIRED_SAMPLES = 2;
 
+			// Time Pass 1 spent waiting on OUR work rather than on the decoder:
+			// RGBA copies, and anything else we add to this pass later. The
+			// budget below is a judgement about the DECODER, so this is
+			// subtracted from it. Charging our own copy to the decoder is how a
+			// healthy decode on a slow machine ends up reported as "too slow"
+			// and handed to FFmpeg, which then pays for a 25MB wasm download.
+			let ourMs = 0;
+			async function chargeToUs(fn) {
+				const t0 = Date.now();
+				try { return await fn(); } finally { ourMs += Date.now() - t0; }
+			}
+
 			let decodeAllResolved = false;
 			const decodeAll = (async () => {
 				for (let i = 0; i < keyPackets.length; i++) {
@@ -636,10 +648,16 @@ export function useMediabunnyReader() {
 					// decodeQueueSize spin.
 					while (!cancelled && !decoderError && !pass1CopyError
 						&& (decoder1.decodeQueueSize > 3 || pass1Conversions.size > 4)) {
+						// Which queue is holding us up decides who pays for the
+						// wait. A full decode queue is the decoder being slow; a
+						// full conversion set is our copy being slow, and the
+						// decoder is idle waiting for us to let go of surfaces.
+						const theirs = decoder1.decodeQueueSize > 3;
 						// 250ms deadline: Pass 1's whole budget is 10-20s, so the
 						// safety net has to be well inside it to leave room to
 						// recover if `dequeue` never arrives.
-						await waitForDecoderProgress(decoder1, pass1Conversions, 250);
+						if (theirs) await waitForDecoderProgress(decoder1, pass1Conversions, 250);
+						else await chargeToUs(() => waitForDecoderProgress(decoder1, pass1Conversions, 250));
 					}
 				}
 				await decoder1.flush();
@@ -647,7 +665,7 @@ export function useMediabunnyReader() {
 				// the output callback started. Drain them here so rawSamples is
 				// complete the moment decodeAll resolves — the total-budget race
 				// below treats that resolution as "Pass 1 finished".
-				if (pass1Conversions.size) await Promise.all([...pass1Conversions]);
+				if (pass1Conversions.size) await chargeToUs(() => Promise.all([...pass1Conversions]));
 				decodeAllResolved = true;
 			})();
 			// If the throughput probe (below) rejects first, we bail out
@@ -667,26 +685,40 @@ export function useMediabunnyReader() {
 			}, 100);
 
 			const passStart = Date.now();
+			// Both gates below ask the same question — is the DECODER keeping up
+			// — so both read the clock through here, with our own time removed.
+			const decodeMs = () => Date.now() - passStart - ourMs;
 			const probe = new Promise((resolve, reject) => {
 				const check = setInterval(() => {
 					if (pass1Decoded >= PROBE_REQUIRED_SAMPLES) {
 						clearInterval(check);
 						resolve();
-					} else if (Date.now() - passStart >= THROUGHPUT_PROBE_MS) {
+					} else if (decodeMs() >= THROUGHPUT_PROBE_MS) {
 						clearInterval(check);
 						reject(new Error(
-							`Video decoder too slow — only ${pass1Decoded} keyframe(s) in ${Math.round((Date.now() - passStart) / 1000)}s. ` +
+							`Video decoder too slow — only ${pass1Decoded} keyframe(s) in ${Math.round(decodeMs() / 1000)}s. ` +
 							`This is usually a software-decode fallback for an unsupported hardware codec. Switching decoders.`
 						));
 					}
 				}, 100);
 			});
 			let totalDeadlineTimer = null;
+			// Polled rather than a one-shot timer: the budget is now spent in
+			// decode time, which only moves when the decoder is the thing we are
+			// waiting on, so there is no single moment to schedule in advance.
+			// A hidden tab clamps this interval to ~1s, which makes the deadline
+			// coarser and LATER — the safe direction, since firing late leaves a
+			// working decode alone rather than killing it.
 			const totalDeadline = new Promise((_, reject) => {
-				totalDeadlineTimer = setTimeout(() => reject(Object.assign(
-					new Error(`Video decoder too slow — only ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s. Switching decoders.`),
-					{ isTotalTimeout: true }
-				)), TOTAL_BUDGET_MS);
+				totalDeadlineTimer = setInterval(() => {
+					if (decodeMs() < TOTAL_BUDGET_MS) return;
+					clearInterval(totalDeadlineTimer);
+					totalDeadlineTimer = null;
+					reject(Object.assign(
+						new Error(`Video decoder too slow — only ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s of decoding. Switching decoders.`),
+						{ isTotalTimeout: true }
+					));
+				}, 100);
 			});
 			// Same guard as decodeAll: if probe rejects at 5s, the 10s deadline
 			// still fires and rejects an untracked promise.
@@ -708,14 +740,19 @@ export function useMediabunnyReader() {
 				// 12s Pass 2 stall watchdog is a safety net, not the primary
 				// signal. Skipping straight to ffmpeg saves that 12s wait.
 				if (err?.isTotalTimeout) {
-					const elapsedS = (Date.now() - passStart) / 1000;
+					// Rate is per second of DECODE time, so it reads as the
+					// decoder's own throughput rather than being diluted by our
+					// copies. ourMs is logged beside it: a large value means we
+					// bought the decoder time it would otherwise have been
+					// blamed for, and is the number to watch after this change.
+					const elapsedS = decodeMs() / 1000;
 					const rate = elapsedS > 0 ? pass1Decoded / elapsedS : 0;
-					addLog(`Slow decoder: ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s (${rate.toFixed(2)} kf/s). Falling back to ffmpeg — Pass 2 deadlocks on all observed slow-Pass-1 videos.`);
+					addLog(`Slow decoder: ${pass1Decoded}/${keyPackets.length} keyframes in ${Math.round(TOTAL_BUDGET_MS / 1000)}s of decoding (${rate.toFixed(2)} kf/s, ${Math.round(ourMs)}ms spent on our own copies). Falling back to ffmpeg — Pass 2 deadlocks on all observed slow-Pass-1 videos.`);
 					emit('stack-step', 'mediabunny_pass1_too_slow');
 				}
 				throw tagErr(err, 'decoder');
 			} finally {
-				if (totalDeadlineTimer) clearTimeout(totalDeadlineTimer);
+				if (totalDeadlineTimer) clearInterval(totalDeadlineTimer);
 				clearInterval(progressTicker);
 				try { decoder1.close(); } catch (_) { /* already closing / closed */ }
 			}
