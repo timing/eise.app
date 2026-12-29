@@ -187,6 +187,9 @@ const SETTING_LABELS = {
 	surface_mode: 'Surface mode',
 	drizzle_scale: 'Drizzle',
 	pixfrac: 'Pixfrac',
+	drizzle_requested: 'Drizzle requested',
+	pixfrac_requested: 'Pixfrac requested',
+	lite_mode: 'Lite mode',
 	gpu: 'GPU',
 	// Post-processing
 	gain: 'Gain',
@@ -226,6 +229,13 @@ const SETTING_LABELS = {
 // UI already shows.
 const HIDDEN_SETTINGS = new Set(['applied', 'completed_at', 'output_width', 'output_height', 'redShift', 'blueShift']);
 
+// The radio button's own wording, so a row reads back as the choice that was made.
+const DRIZZLE_REQUEST_LABEL = {
+	normal: 'off',
+	bicubic: 'bicubic drizzle',
+	drizzle: 'pixfrac drizzle',
+};
+
 const SETTING_UNITS = {
 	quality_percent: '%',
 	rotation: '°',
@@ -242,6 +252,17 @@ const SETTING_UNITS = {
 export function formatSettings(settings) {
 	if (!settings || typeof settings !== 'object') return [];
 	const rows = [];
+	const hidden = new Set(HIDDEN_SETTINGS);
+
+	// What the user asked for is worth a row only when the pipeline did
+	// something else: lite mode pins the scale to 1 whatever was picked. The
+	// pair is recorded on every job so that downgrade is detectable, which is
+	// not a reason to show "requested: off" next to "drizzle: off".
+	const drizzled = Number(settings.drizzle_scale) > 1;
+	if (!drizzled) hidden.add('pixfrac');
+	const downgraded = settings.drizzle_requested && settings.drizzle_requested !== 'normal' && !drizzled;
+	if (!downgraded) hidden.add('drizzle_requested');
+	if (!downgraded || settings.drizzle_requested !== 'drizzle') hidden.add('pixfrac_requested');
 
 	// Output size reads as one fact, not two columns.
 	if (settings.output_width && settings.output_height) {
@@ -249,10 +270,11 @@ export function formatSettings(settings) {
 	}
 
 	for (const [key, raw] of Object.entries(settings)) {
-		if (HIDDEN_SETTINGS.has(key) || raw === null || raw === undefined || raw === '') continue;
+		if (hidden.has(key) || raw === null || raw === undefined || raw === '') continue;
 		let value;
 		if (typeof raw === 'boolean') value = raw ? 'yes' : 'no';
-		else if (key === 'drizzle_scale') value = `${raw}×`;
+		else if (key === 'drizzle_scale') value = drizzled ? `${raw}×` : 'off';
+		else if (key === 'drizzle_requested') value = DRIZZLE_REQUEST_LABEL[raw] || raw;
 		// Per-band settings are arrays of five. Checked before the object test
 		// below, which would otherwise drop them from the display entirely.
 		else if (Array.isArray(raw)) value = raw.join(' / ');

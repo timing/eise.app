@@ -145,6 +145,28 @@ check('timestamp hidden', !labels.includes('completed_at'));
 check('percent gets a unit', stackRows.find(r => r.label === 'Best frames kept').value === '30%');
 check('drizzle gets a unit', stackRows.find(r => r.label === 'Drizzle').value === '1.5×');
 check('boolean reads as yes/no', stackRows.find(r => r.label === 'GPU').value === 'yes');
+// A job that asked for no drizzle should say so once, not four times.
+const noDrizzle = formatSettings({
+	drizzle_scale: 1, pixfrac: 1, drizzle_requested: 'normal', pixfrac_requested: 1,
+});
+const noDrizzleLabels = noDrizzle.map(r => r.label);
+check('drizzle off reads as off', noDrizzle.find(r => r.label === 'Drizzle').value === 'off');
+check('pixfrac hidden without drizzle', !noDrizzleLabels.includes('Pixfrac'));
+check('agreeing request hidden', !noDrizzleLabels.some(l => l.includes('requested')));
+// Lite mode pins the scale to 1, and that disagreement is the whole point of
+// recording the request.
+const downgraded = formatSettings({
+	drizzle_scale: 1, pixfrac: 1, lite_mode: true,
+	drizzle_requested: 'drizzle', pixfrac_requested: 0.7,
+});
+check('downgrade shown', downgraded.find(r => r.label === 'Drizzle requested').value === 'pixfrac drizzle');
+check('requested pixfrac shown with it', downgraded.find(r => r.label === 'Pixfrac requested').value === '0.7');
+check('lite mode labelled', downgraded.some(r => r.label === 'Lite mode' && r.value === 'yes'));
+// Bicubic carries no pixfrac of its own, so the requested pair stays a single row.
+const bicubicDown = formatSettings({ drizzle_scale: 1, drizzle_requested: 'bicubic', pixfrac_requested: 1 });
+check('bicubic downgrade keeps one row', bicubicDown.some(r => r.label === 'Drizzle requested')
+	&& !bicubicDown.some(r => r.label === 'Pixfrac requested'));
+
 const postRows = formatSettings({ applied: true, gain: 1.4, rgbAligned: 'auto', redShift: { x: 1, y: 0 }, futureKey: 7 });
 check('applied flag hidden', !postRows.some(r => r.label === 'applied'));
 check('nested object skipped', !postRows.some(r => r.value === '[object Object]'));

@@ -1424,6 +1424,29 @@ function collectPostSettings() {
 		}
 	}
 
+	// Only the sharpening that actually ran is recorded. The panel keeps every
+	// method's sliders alive behind its tabs, so a record built purely from
+	// "differs from default" lists wavelet and unsharp values next to a run
+	// that used neither, and reads as if all three had been applied at once.
+	const usedDeconv = deconvSupported.value && deconvRadius.value > 0
+		&& (advancedSharpen.value || sharpeningMethod.value === 'deconv');
+	const usedBands = advancedSharpen.value && bandsAreActive.value;
+	const usedWavelets = !advancedSharpen.value
+		&& sharpeningMethod.value === 'wavelets' && waveletsAmount.value > 0;
+	const usedUsm = !advancedSharpen.value
+		&& sharpeningMethod.value === 'usm' && usmAmount.value > 0;
+	const drop = [];
+	if (!usedDeconv) drop.push('deconvRadius', 'deconvIterations');
+	// Advanced mode drives the bands from the per-band gains, never from the
+	// single radius/amount pair the simple tab uses.
+	if (!usedWavelets) drop.push('waveletsRadius', 'waveletsAmount');
+	if (!usedUsm) drop.push('usmRadius', 'usmAmount', 'usmThreshold');
+	if (!usedWavelets && !usedUsm && !usedBands) drop.push('sharpenLuminanceOnly');
+	// Ticking the advanced box without moving a band or the PSF sharpens
+	// nothing, and on its own it would report the image as processed.
+	if (!usedDeconv && !usedBands) drop.push('advancedSharpen');
+	for (const key of drop) delete settings[key];
+
 	// Geometry is not slider state, so it is recorded as what was done rather
 	// than as a value: these change the pixels without changing any default.
 	if (canUndoCrop.value) settings.cropped = true;
