@@ -78,10 +78,6 @@
 					<a href="#" @click.prevent="loadSample('homepage')" :aria-busy="loadingSample" class="try-sample-link">{{ loadingSample ? 'Loading sample…' : 'Try a sample Jupiter clip →' }}</a>
 				</p>
 
-				<div v-if="liteModeClient" class="lite-mode-warning">
-					<b>Stacking on mobile:</b> For best results, use Eise.app on a laptop or desktop computer.
-				</div>
-
 				<!-- Batch choice dialog -->
 				<div v-if="showBatchChoice" class="batch-choice-dialog">
 					<h4>{{ pendingBatchFiles.length }} files selected</h4>

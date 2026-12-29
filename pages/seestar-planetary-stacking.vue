@@ -51,7 +51,7 @@
 					<br/> Inside the Seestar app, go to: Me → Device Management → toggle Image Watermark off. This makes stacking more efficient and yields better results.</li>
 				<li><strong>Start a MP4 capture.</strong> Saturn is almost in opposition!</li>
 				<li><strong>Copy the MP4 off your phone.</strong> Seestar app &rarr; My Album &rarr; Solar System Album. Send your file to your laptop.</li>
-				<li><strong>Open <NuxtLink to="/">eise.app</NuxtLink></strong> on a laptop or desktop (Safari, Chrome, Firefox, Edge). Mobile works a bit, but running Eise on a desktop computer is more stable and faster.</li>
+				<li><strong>Open <NuxtLink to="/">eise.app</NuxtLink></strong> on a laptop or desktop (Safari, Chrome, Firefox, Edge). Mobile works quite well, but running Eise on a desktop computer is more stable and faster.</li>
 				<li><strong>Drop the MP4 in Eise.</strong> Make sure the target setting in Eise is set to <strong>Planet</strong>. Seestar's focal length means the Moon and Sun fit completely in the frame, so Planet mode is the right choice for all Solar System targets, not Surface.</li>
 				<li><strong>Wait.</strong> Under a minute for a 2 to 3 minute clip on any recent laptop.</li>
 				<li><strong>Sharpen and export.</strong> Post-processor opens automatically. Export PNG.</li>

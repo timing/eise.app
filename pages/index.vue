@@ -1,7 +1,7 @@
 <template>
 	<div>
 		<div v-if="isMounted && liteMode" class="lite-mode-banner">
-			<strong>Mobile optimizations enabled.</strong> (see settings below)
+			<strong>Mobile optimizations enabled.</strong> (see them below). Tip: Use the desktop version for even better results.
 		</div>
 
 		<FileUploader v-show="!isProcessing && !isSelectingQuality && !isSelectingColorProfile && !isShowingContinuousResults" @postProcessing="handlePostProcessing" @processing-started="handleProcessingStarted" />
