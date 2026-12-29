@@ -1068,11 +1068,31 @@ export function useMediabunnyReader() {
 			emit('update-loading', { progress: 0, current: 0, total: totalFrames });
 
 			const BATCH_SIZE = useGPU ? 32 : 8;
+			// A batch only flushes at a KEYFRAME, so BATCH_SIZE is a minimum, not a
+			// maximum. On a clip with one keyframe every few seconds the first drain
+			// never arrives: a 4K phone run reached 56 frames with `bat 0` on every
+			// ping, roughly 470MB of copies held because nothing had consumed them.
+			//
+			// So mobile gets a ceiling as well as a floor, and it does not wait for a
+			// keyframe. Frames sitting in currentBatch have already been copied and
+			// their VideoFrames closed, so they can be analysed and freed at any
+			// point; stragglers simply join the next drain. The decoder keeps running
+			// throughout — nothing here calls flush(), which is what ties the other
+			// path to keyframes. The ceiling itself is PASS2_MAX_PENDING, sized
+			// below once the ROI is known.
 			const bestFramesCapacity = Math.max(1, Math.floor(totalFrames * stackPercentage / 100));
 			const bestFramesForStacking = [];
 			const allAnalyzedFrames = manualThreshold ? [] : null;
 			const frameCenters = new Map();
 			let skippedFrames = 0, cutOffFrames = 0, oversizedFrames = 0;
+			// Lost-track detector: if the ROI moves away from the planet (the scope
+			// was nudged, or the target drifted out), detections come back empty and
+			// we must drop the ROI so the next frames scan full-frame and re-lock.
+			// These count ACROSS batches rather than within one: a batch is now as
+			// small as a couple of frames on mobile, and a per-batch ratio needing
+			// four attempts would simply never fire there.
+			let trackAttempts = 0;
+			let trackNoBounds = 0;
 			let pass2FrameIndex = 0;
 
 			// (bestFrameSoFar + maybePublishBestFrame declared earlier so Pass 1
@@ -1268,12 +1288,6 @@ export function useMediabunnyReader() {
 				const shiftX = roi ? roi.x : 0;
 				const shiftY = roi ? roi.y : 0;
 				const collectedBounds = [];
-				// Lost-track detector: if the ROI moved away from the planet (e.g. user
-				// nudged the scope between batches), most detections come back empty.
-				// Count and, at the end of the batch, reset ROI to null if the rate is
-				// too high so the next batch scans full-frame and re-locks.
-				let batchAttempts = 0;
-				let batchNoBounds = 0;
 
 				if (useGPU) {
 					// GPU path
@@ -1283,8 +1297,8 @@ export function useMediabunnyReader() {
 						);
 						for (let j = 0; j < combinedResults.length; j++) {
 							const gpuResult = combinedResults[j];
-							batchAttempts++;
-							if (!gpuResult.bounds) { batchNoBounds++; skippedFrames++; continue; }
+							trackAttempts++;
+							if (!gpuResult.bounds) { trackNoBounds++; skippedFrames++; continue; }
 
 							// gpuResult.centerX/Y are in the buffer we sent (ROI-local when
 							// ROI active, full-frame otherwise). Shift into full-frame coords
@@ -1428,12 +1442,15 @@ export function useMediabunnyReader() {
 				// out of it. Drop the ROI so the next batch scans full-frame and
 				// re-locks; skip the ROI update since the sparse detections we do
 				// have would just point at the ROI edge and pull it the wrong way.
-				const lostTrack = roi && batchAttempts >= 4 && batchNoBounds / batchAttempts > 0.7;
+				const lostTrack = roi && trackAttempts >= 4 && trackNoBounds / trackAttempts > 0.7;
 				if (lostTrack) {
 					preCropRegion = null;
 					preCropLoggedFor = null;
-					addLog(`ROI pre-crop reset: ${batchNoBounds}/${batchAttempts} frames lost planet, rescanning full frame`);
+					addLog(`ROI pre-crop reset: ${trackNoBounds}/${trackAttempts} frames lost planet, rescanning full frame`);
 				}
+				// Clear the window once it has been judged, so one bad stretch does
+				// not keep re-triggering and a later good stretch is judged on its own.
+				if (trackAttempts >= 4) { trackAttempts = 0; trackNoBounds = 0; }
 
 				// Update the ROI for the next batch. Guard by cropRegion+non-surface
 				// (matches SER: no ROI when there's no planet detection or when the
@@ -1543,6 +1560,27 @@ export function useMediabunnyReader() {
 					throw tagErr(analyzeErr, 'analyze');
 				}
 			};
+			// How many copied frames Pass 2 may hold before it stops and analyses
+			// them. Sized here rather than with BATCH_SIZE because it depends on the
+			// ROI, which is only known once crop detection has run.
+			//
+			// A frame count, derived once from the frame size, because the size is
+			// what actually varies: ~7 frames at 4K, the full BATCH_SIZE at 480p
+			// where per-dispatch overhead matters more than bytes. The budget is
+			// 64MB rather than something larger because the batch is
+			// structured-cloned to the worker, so whatever we hold is briefly
+			// doubled.
+			const PASS2_PENDING_BUDGET_BYTES = 64 * 1024 * 1024;
+			const pendingFrameBytes = (preCropRegion
+				? preCropRegion.width * preCropRegion.height
+				: actualWidth * actualHeight) * 4;
+			const PASS2_MAX_PENDING = isMobile
+				? Math.max(2, Math.min(BATCH_SIZE, Math.floor(PASS2_PENDING_BUDGET_BYTES / pendingFrameBytes)))
+				: Infinity;
+			if (isMobile) {
+				addLog(`Pass 2 holds at most ${PASS2_MAX_PENDING} frames before analyzing (${(pendingFrameBytes / 1048576).toFixed(1)}MB each).`);
+			}
+
 			for await (const packet of sink2.packets(firstKeyPacket2, undefined, { verifyKeyPackets: true })) {
 				bumpPass2Packet();
 				if (cancelled || decoderError) break;
@@ -1554,6 +1592,15 @@ export function useMediabunnyReader() {
 				// the next packet to be a keyframe (same as after configure()). Camera H.264 places
 				// keyframes every GOP (typically 30–120 frames), so we batch at those boundaries
 				// once we've accumulated at least BATCH_SIZE frames.
+				// Drain on count first: take whatever has been copied so far without
+				// flushing the decoder, so memory never waits on the next keyframe.
+				if (currentBatch.length >= PASS2_MAX_PENDING) {
+					const batch = currentBatch;
+					currentBatch = [];
+					await runBatch(batch);
+					packetsSinceFlush = 0;
+				}
+
 				if (packetsSinceFlush >= BATCH_SIZE && chunk.type === 'key') {
 					await decoder2.flush();
 					// flush() only waits for decode; the output callback fires
