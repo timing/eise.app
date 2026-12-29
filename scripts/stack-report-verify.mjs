@@ -13,9 +13,11 @@
 //         by default, and fires stack_report with trigger=auto_*.
 // Part B  a real Mars SER -> reaches the post-processor, logs a healthy
 //         brightness line, and fires NOTHING by itself. A detector that only
-//         ever fires is worthless, so this half is the one that matters. Then
-//         both toolbar buttons are driven: Report (trigger=manual) and Rate,
-//         which must leave the button showing the stars it was given.
+//         ever fires is worthless, so this half is the one that matters. The
+//         welcome screen does open here, and its button has to actually switch
+//         Auto colors and Auto levels on; an export then has to record that it
+//         did. Then both toolbar buttons are driven: Report (trigger=manual)
+//         and Rate, which must leave the button showing the stars it was given.
 // Part C  two files stacked separately -> the feedback buttons must still be
 //         there. They were not: the batch queue has its own processFile and
 //         never mints a stack_job_id, which is what the buttons used to key
@@ -191,6 +193,19 @@ async function readLog(page) {
 	return text;
 }
 
+/**
+ * The welcome screen opens by itself on the first finished stack of a run and
+ * covers the toolbar until it is closed, so every part of this script that
+ * clicks a toolbar button has to get past it first.
+ */
+async function dismissWelcome(page) {
+	const el = await page.$(".welcome-popup");
+	if (!el) return false;
+	await page.click(".welcome-popup .popup-close-x");
+	await page.waitForTimeout(400);
+	return true;
+}
+
 const gpuProbe = await (async () => {
 	const p = await browser.newPage();
 	await p.goto(origin, { waitUntil: "domcontentloaded" });
@@ -220,6 +235,7 @@ try {
 		check(!!(await page.$(".canvas-topbar-actions")), "the action row is there, under the separator");
 		const popup = await page.$("#feedback-category");
 		check(!!popup, "the report form opened by itself");
+		check(!(await page.$(".welcome-popup")), "the welcome screen stays away when the report form opens");
 		if (popup) {
 			const text = await page.textContent(".feedback-popup .popup-intro");
 			check(/turned out (almost )?black/i.test(text), "it says the stack turned out black");
@@ -284,6 +300,29 @@ if (!fs.existsSync(realFile)) {
 		check(!(await page.$("#feedback-category")), "no form opens by itself on a real stack");
 		check(eventsNamed(events, "stack_black").length === 0, "no stack_black event on a real stack");
 
+		// ── the welcome screen ────────────────────────────────────────────
+		// It opens by itself on a healthy stack, and its primary button has to
+		// actually tick the two boxes it promises.
+		check(!!(await page.$(".welcome-popup")), "the welcome screen opens on a healthy stack");
+		await shot(page, "welcome");
+		// Three boxes in this section, in order: auto RGB alignment, auto
+		// colors, auto levels.
+		const readAutoBoxes = () => page.$$eval(
+			".color-balance-section .check-stack input[type=checkbox]",
+			els => els.map(e => e.checked),
+		);
+		const before = await readAutoBoxes();
+		check(before[1] === false && before[2] === false, "auto colors and auto levels start off", `(${JSON.stringify(before)})`);
+		await page.click(".welcome-actions .btn-primary");
+		await page.waitForTimeout(1500);
+		check(!(await page.$(".welcome-popup")), "the welcome screen closes after enabling");
+		const autoBoxes = await readAutoBoxes();
+		check(autoBoxes[1] === true && autoBoxes[2] === true, "auto colors and auto levels are both on", `(${JSON.stringify(autoBoxes)})`);
+		const wp = propsOf(eventsNamed(events, "post_welcome")[0]);
+		check(eventsNamed(events, "post_welcome").length === 1, "closing it fires post_welcome once");
+		check(wp.action === "enable", "the event says which button was pressed", `(${wp.action})`);
+		check(wp.dont_show_again === false, "and whether it was told not to come back", `(${wp.dont_show_again})`);
+
 		const log = await readLog(page);
 		const line = (log.match(/\[PostProcessor\] Stack brightness:.*/) || [])[0] || "";
 		check(!!line, "the brightness line is logged for healthy stacks too");
@@ -325,6 +364,18 @@ if (!fs.existsSync(realFile)) {
 		check((await page.$$(".after-export .star-btn-inline")).length === 5, "the export modal offers five stars");
 		check(!!(await page.$('.after-export .btn-publish')), "and still offers Add to gallery");
 		await shot(page, "export-promo");
+		// The export event has to say what state the picture left in, or the
+		// welcome screen cannot be graded: 'processed' alone does not mean
+		// anything was changed. Auto colors and auto levels are on at this
+		// point because the welcome screen's button put them there.
+		const dl = page.waitForEvent("download", { timeout: 15000 }).catch(() => null);
+		await page.click(".export-buttons .export-option:has-text(\"PNG 8-bit\")");
+		await dl;
+		await page.waitForTimeout(1000);
+		const xp = propsOf(eventsNamed(events, "export").find(e => propsOf(e).bit_depth === 8));
+		check(xp.post_applied === true, "the export says post-processing was applied", `(${xp.post_applied})`);
+		check(xp.auto_colors === true && xp.auto_levels === true, "and names the two settings the welcome screen turned on", `(colors=${xp.auto_colors} levels=${xp.auto_levels})`);
+
 		await page.click(".after-export .star-btn-inline:nth-child(3)");
 		await page.waitForSelector(".feedback-popup .rating-stars", { timeout: 5000 });
 		const prefilled = await page.$$eval(".feedback-popup .star-btn", els => els.filter(e => e.classList.contains("active")).length);
@@ -382,6 +433,7 @@ console.log("\n=== Part C: two files stacked separately ===");
 
 			// A batch result has no stack_job_id, so the filename is the only
 			// handle on which stack the report is about. It has to be sent.
+			await dismissWelcome(page);
 			await page.click(".btn-report");
 			await page.waitForSelector("#feedback-category", { timeout: 5000 });
 			check(await page.isChecked(".attach-row input"), "the stack is attachable in batch mode too");

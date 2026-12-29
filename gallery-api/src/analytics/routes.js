@@ -46,7 +46,7 @@ const KNOWN_EVENTS = new Set([
   'stack_abandoned', 'stack_cancelled', 'stack_reader_fallback', 'stack_rating',
   'stack_black', 'stack_report', 'report_open',
   'batch_stack_finished', 'gpu_condition', 'file_rejected',
-  'post_open', 'post_failed', 'export', 'publish_open',
+  'post_open', 'post_failed', 'post_welcome', 'export', 'publish_open',
   'rate_open', 'affiliate_click', 'mailinglist_signup', 'license_price_vote',
   'electron_launch', 'electron_first_launch', 'electron_update_ready',
   'electron_update_applied', 'electron_update_failed',

@@ -25,7 +25,10 @@
 			     Color Adjustments → Crop → Rotation -->
 
 			<div class="panel-section color-balance-section">
-				<h4 class="panel-label">Color Balance</h4>
+				<h4 class="panel-label">Color Balance <button type="button" class="info-icon" :aria-label="`About color balance`" :aria-expanded="openHelpSection === 'colorBalance'" @click="toggleHelp('colorBalance')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
+				<div v-if="openHelpSection === 'colorBalance'" class="info-text panel-help">
+					<p v-for="item in helpItems('colorBalance')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
+				</div>
 				<div class="check-stack">
 					<!-- Link is a sibling of the label, never a child: clicking it must
 					     toggle the manual controls without flipping the checkbox. -->
@@ -64,19 +67,14 @@
 
 			<div class="panel-section sharpening-frame">
 				<div class="sharpen-head">
-					<h4 class="panel-label">Sharpening <span class="info-icon" @click="showSharpeningInfo = !showSharpeningInfo">ⓘ</span></h4>
+					<h4 class="panel-label">Sharpening <button type="button" class="info-icon" :aria-label="`About sharpening`" :aria-expanded="openHelpSection === 'sharpening'" @click="toggleHelp('sharpening')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
 					<label class="panel-check sharpen-advanced">
 						<input type="checkbox" v-model="advancedSharpen" @change="applyProcessing" />
 						<span>Advanced</span>
 					</label>
 				</div>
-				<div v-if="showSharpeningInfo" class="info-text sharpening-info">
-					<template v-if="sharpeningMethod === 'deconv'">
-						Richardson-Lucy deconvolution undoes the blur the atmosphere and the optics added, instead of boosting edges the way wavelets and unsharp mask do. Set the PSF size to roughly the blur radius in your image, and keep iterations low: too many will ring around bright edges and amplify noise.
-					</template>
-					<template v-else>
-						Luminance-only sharpening reduces color noise but may slightly desaturate the image. Increase saturation/vibrance to compensate.
-					</template>
+				<div v-if="openHelpSection === 'sharpening'" class="info-text panel-help sharpening-info">
+					<p v-for="item in helpItems('sharpening')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
 				</div>
 				<div class="seg-group sharpening-tabs" v-if="!advancedSharpen">
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'wavelets' }" @click="setSharpeningMethod('wavelets')">Wavelets</button>
@@ -173,7 +171,10 @@
 			</div>
 
 			<div class="panel-section">
-				<h4 class="panel-label">Color Adjustments</h4>
+				<h4 class="panel-label">Color Adjustments <button type="button" class="info-icon" :aria-label="`About color adjustments`" :aria-expanded="openHelpSection === 'colorAdjustments'" @click="toggleHelp('colorAdjustments')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
+				<div v-if="openHelpSection === 'colorAdjustments'" class="info-text panel-help">
+					<p v-for="item in helpItems('colorAdjustments')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
+				</div>
 				<div class="slider-row">
 					<label for="pp-gain">Gain</label>
 					<input id="pp-gain" type="range" min="0.5" max="3" step="0.01" v-model="gain" @input="applyProcessing"/>
@@ -257,9 +258,16 @@
 
 				<div class="pp-features-label">Features</div>
 				<dl class="spec-rows pp-features">
-					<div v-for="feature in features" :key="feature.title" class="spec-row">
-						<dt>{{ feature.title }}</dt>
-						<dd>{{ feature.desc }}</dd>
+					<div v-for="section in visibleHelpSections" :key="section.key" class="spec-row">
+						<dt>{{ section.title }}</dt>
+						<dd>
+							<span v-if="section.summary" class="pp-feature-summary">{{ section.summary }}</span>
+							<!-- The same sentences the ⓘ and the Help popup show. This is
+							     the only page a search engine or an AI crawler ever sees,
+							     so the documentation lives here rather than behind a
+							     click. -->
+							<span v-for="item in section.items" :key="item.term" class="pp-feature-item"><strong>{{ item.term }}</strong> {{ item.desc }}</span>
+						</dd>
 					</div>
 				</dl>
 			</div>
@@ -329,10 +337,10 @@
 							</button>
 							<div v-if="showKebabMenu" class="kebab-backdrop" @click="showKebabMenu = false"></div>
 							<div v-if="showKebabMenu" class="kebab-dropdown">
+								<button @click="showHelpPopup = true; showKebabMenu = false">Post Processor Help</button>
 								<button @click="loadAnotherImage">Load another image</button>
 								<button @click="startNewStack">Start new stack</button>
 								<button @click="closePostProcessor">Close Post Processor</button>
-								<button @click="showHelpPopup = true; showKebabMenu = false">Help</button>
 							</div>
 						</div>
 					</div>
@@ -553,14 +561,51 @@
 		</div>
 	</div>
 
-	<!-- Help Popup -->
+	<!-- Help popup. The same sentences as the ⓘ next to each section heading,
+	     from the same list, so the two can never drift apart. -->
 	<div v-if="showHelpPopup" class="help-popup-overlay" @click.self="showHelpPopup = false">
-		<div class="help-popup">
-			<button class="popup-close-x" aria-label="Close" @click="showHelpPopup = false">×</button>
-			<h3>Post Processor Help</h3>
-			<p>The post-processor helps you bring out detail in your astrophotography. Works great on stacked planetary images, but you can also load any image directly.</p>
-			<h4>Features</h4>
-			<p v-for="feature in features" :key="feature.title"><strong>{{ feature.title }}</strong><br/>{{ feature.desc }}</p>
+		<div class="help-popup" role="dialog" aria-label="Post Processor Help">
+			<div class="modal-head">
+				<div class="modal-head-text">
+					<h3>Post Processor Help</h3>
+				</div>
+				<PopupCloseButton @click="showHelpPopup = false" />
+			</div>
+			<div class="help-body">
+				<section v-for="section in visibleHelpSections" :key="section.key" class="help-section">
+					<h4>{{ section.title }}</h4>
+					<p v-for="item in section.items" :key="item.term" class="help-item"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
+				</section>
+			</div>
+		</div>
+	</div>
+
+	<!-- Welcome screen. Opens once when a finished stack arrives, because
+	     plenty of images leave here unstretched: the controls on the left are
+	     never touched, so the popup names the four worth trying and offers to
+	     switch the two automatic ones on. -->
+	<div v-if="showWelcome" class="welcome-overlay" @click.self="closeWelcome('dismiss')">
+		<div class="welcome-popup" role="dialog" aria-label="Your stack is finished">
+			<div class="modal-head">
+				<div class="modal-head-text">
+					<h3>Your stack is finished</h3>
+					<p class="popup-intro">
+						Now it's time to improve colors and to sharpen your image even more.
+						I recommend to at least try the following features: Auto colors,
+						Auto levels, Wavelet sharpening and Saturation. To kick things off,
+						I can already turn on Auto colors and levels for you.
+					</p>
+				</div>
+				<PopupCloseButton @click="closeWelcome('dismiss')" />
+			</div>
+			<div class="welcome-actions">
+				<button class="btn-secondary" @click="closeWelcome('close')">Close this screen</button>
+				<button class="btn-primary" @click="enableAutoFromWelcome">Turn on auto colors and levels</button>
+			</div>
+			<label class="welcome-dont-show">
+				<input type="checkbox" v-model="welcomeDontShowAgain" />
+				Do not show this again
+			</label>
 		</div>
 	</div>
 
@@ -843,16 +888,137 @@ function checkStackBrightness(data, width, height) {
 }
 
 
-// Features list - shared between main page and help popup
-const features = [
-	{ title: 'Sharpening', desc: 'Three methods, pick one. Wavelets brings out surface detail and has denoise sitting right under it (which blurs again, weird!). Unsharp mask sometimes does better, sometimes worse, so try both. Deconvolution works backwards from the blur instead of boosting edges. The first two can run on luminance only, which avoids color noise.' },
-	{ title: 'Color adjustments', desc: 'Tweak brightness, contrast, gamma, and saturation. Vibrance is like saturation but gentler on already-colorful areas.' },
-	{ title: 'RGB alignment', desc: 'Fixes the colored fringes you get from atmospheric dispersion. Auto-detect usually works, or nudge the channels manually.' },
-	{ title: 'Auto levels', desc: 'Automatically adjusts black and white points to use the full brightness range. Great starting point before manual tweaking.' },
-	{ title: 'Rotation and crop', desc: 'Straighten things up and cut off the messy edges.' },
-	{ title: 'Edge mask', desc: 'Removes chromatic aberration fringes around planets by masking everything outside a circle with the true background color.' },
-	{ title: '16-bit processing', desc: 'Every image is processed in 16-bit, so adjustments are more precise and you won\'t lose detail.' }
+// ── Welcome screen ─────────────────────────────────────────────
+//
+// Stacks get exported with no stretch at all, because the panel on the left is
+// never touched. This opens once, the first time a finished stack lands here,
+// says which settings are worth a try, and offers to switch the two automatic
+// ones on so there is something to see straight away.
+const WELCOME_STORAGE_KEY = 'eise-pp-welcome-dismissed';
+const showWelcome = ref(false);
+const welcomeDontShowAgain = ref(false);
+// One offer per page load, decided the first time a stack arrives. Batch
+// Prev/Next re-enters loadImage for every image in the set, and a popup that
+// came back on each step would be worse than not showing it at all.
+let welcomeOffered = false;
+
+function maybeShowWelcome() {
+	if (welcomeOffered) return;
+	welcomeOffered = true;
+	// A black stack has already opened the report form by this point. Two
+	// popups at once, and the one that matters is the one asking what broke.
+	if (feedbackKind.value) return;
+	try {
+		if (window.localStorage.getItem(WELCOME_STORAGE_KEY) === 'true') return;
+	} catch {
+		// Private mode, or storage disabled. Showing it again is the harmless half.
+	}
+	showWelcome.value = true;
+}
+
+// `action` is how it was closed: 'close', 'dismiss' (the × or the backdrop) or
+// 'enable'. Worth separating - the point of the popup is the enable rate.
+function closeWelcome(action) {
+	showWelcome.value = false;
+	if (welcomeDontShowAgain.value) {
+		try { window.localStorage.setItem(WELCOME_STORAGE_KEY, 'true'); } catch {}
+	}
+	track('post_welcome', {
+		...getTrackingContext(),
+		action,
+		dont_show_again: welcomeDontShowAgain.value,
+	});
+}
+
+function enableAutoFromWelcome() {
+	autoColorBalance.value = true;
+	autoStretch.value = true;
+	closeWelcome('enable');
+	// Immediately rather than debounced: this click is the whole point, and the
+	// image should change while the popup is still going away.
+	applyProcessing.cancel();
+	applyProcessingInternal();
+}
+
+
+/**
+ * Every explanation the panel offers, in one place.
+ *
+ * Three things render this: the ⓘ next to a section heading (that section's
+ * items), the intro on the empty page and the Help popup. `summary` is used on
+ * the empty page only, and only where a section still has one. They used to be three separately written lists, which is how
+ * the Help popup ended up describing a panel that had moved on without it.
+ *
+ * `when: 'deconv'` marks an item for a machine that can actually run it.
+ */
+const helpSections = [
+	{
+		key: 'colorBalance',
+		title: 'Color balance',
+		items: [
+			{ term: 'Auto RGB alignment', desc: 'If you see a blue rim on one side of the planet and a red one on the other, turn this on. Auto-detect usually finds the shift; "manual" lets you nudge a channel half a pixel at a time.' },
+			{ term: 'Auto colors (gray world)', desc: 'Assumes the average of the whole image should be neutral gray, and corrects for it. A quick fix for a stack that came out too blue or too orange.' },
+			{ term: 'Auto levels (stretch)', desc: 'Spreads the darkest and brightest pixels over the full range. Lower the percentage next to the checkbox if it was too much. Sharpening might raise brightness as well, so consider lowering it again afterwards.' },
+		],
+	},
+	{
+		key: 'sharpening',
+		title: 'Sharpening',
+		items: [
+			{ term: 'Wavelets', desc: 'Boosts detail at a chosen size. Radius picks the size, amount decides how hard. If the grain comes up with it, raise denoise.' },
+			{ term: 'Unsharp mask', desc: 'Another way to make edges stand out. Sometimes better than wavelets, sometimes worse, so try both. Raise the threshold to leave flat areas alone.' },
+			{ term: 'Deconvolution', desc: 'Works backwards from the blur instead of boosting edges. Set the PSF size to roughly the blur in your image. If you see rings around bright edges, lower the iterations.', when: 'deconv' },
+			{ term: 'Luminance only', desc: 'If sharpening brings up color noise, turn this on. It can desaturate a little, so raise saturation or vibrance to compensate.' },
+			{ term: 'Advanced', desc: 'Several wavelet layers instead of one, with a fader each, from 1-2 px grain up to 16-32 px bands. That way you can bring out fine surface detail and broad bands, like the belts on Jupiter, at the same time. If a layer brings up grain, raise its noise floor.' },
+		],
+	},
+	{
+		key: 'colorAdjustments',
+		title: 'Color adjustments',
+		items: [
+			{ term: 'Gain', desc: 'Overall brightness.' },
+			{ term: 'Gamma', desc: 'Lifts the midtones without moving black and white, which is the gentler way to brighten a dark planet.' },
+			{ term: 'Contrast', desc: 'Makes the dark parts darker and the light parts lighter.' },
+			{ term: 'Vibrance', desc: 'Saturation that goes easy on the colors that are already strong, so it is much harder to overdo.' },
+			{ term: 'Saturation', desc: 'Color intensity, applied to everything equally.' },
+			{ term: 'Saturation repeats', desc: 'Applies the saturation setting again, as many times as you want.' },
+		],
+	},
+	{
+		key: 'geometry',
+		title: 'Crop, edge mask and rotation',
+		items: [
+			{ term: 'Crop', desc: 'Drag a box on the image and cut away the empty sky around the subject. It can be undone.' },
+			{ term: 'Edge mask', desc: 'Fills everything outside a circle with the true background color, which removes the colored fringe that rings a planet.' },
+			{ term: 'Rotation', desc: 'Straightens the image, in degrees. Handy for putting a moon or a planet the right way up before export.' },
+		],
+	},
+	{
+		key: 'output',
+		title: '16-bit and export',
+		summary: 'All processing is done in 16-bit, and there are various exporting options.',
+		items: [
+			{ term: 'PNG 16-bit', desc: 'Your adjustments, at full precision. The one to pick if the image goes into another editor afterwards.' },
+			{ term: 'PNG 8-bit', desc: 'Your adjustments in a smaller file that displays anywhere.' },
+			{ term: 'PNG 16-bit unprocessed', desc: 'The plain stack result, with nothing from this panel applied.' },
+		],
+	},
 ];
+
+// Deconvolution needs WebGPU, so on a machine without it the item would
+// describe a control that is not on screen.
+const visibleHelpSections = computed(() => helpSections.map(s => ({
+	...s,
+	items: s.items.filter(i => i.when !== 'deconv' || deconvSupported.value),
+})));
+const helpItems = (key) => visibleHelpSections.value.find(s => s.key === key)?.items || [];
+
+// One ⓘ open at a time, keyed by section. The panel is narrow enough that two
+// open explanations push the controls off the screen.
+const openHelpSection = ref(null);
+function toggleHelp(key) {
+	openHelpSection.value = openHelpSection.value === key ? null : key;
+}
 
 // Direct file loading for when user arrives on this page without a file
 function triggerDirectFileSelect() {
@@ -1287,6 +1453,22 @@ function postSettingsSignature() {
 }
 
 /**
+ * What an export event has to say about the panel.
+ *
+ * `type: 'processed'` only means the processed canvas was used, not that
+ * anything was changed, so on its own the export event cannot tell an image
+ * that was worked on from one that left exactly as it arrived. These three say
+ * which it was, and name the two settings the welcome screen recommends.
+ */
+function exportSettingsProps() {
+	return {
+		post_applied: collectPostSettings().applied,
+		auto_colors: autoColorBalance.value,
+		auto_levels: autoStretch.value,
+	};
+}
+
+/**
  * The text + EXIF to stamp on an outgoing PNG.
  * @param {{ postApplied?: boolean }} opts  pass postApplied:false for the
  *        unprocessed export, which deliberately ships the pixels as they were
@@ -1321,7 +1503,7 @@ const downloadCanvasAsPNG = async () => {
 		sourceCanvas = tmp;
 	}
 
-	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 8, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 8, resize_percent: percent, ...exportSettingsProps() });
 	// Blob rather than the old toDataURL: metadata is spliced into the encoded
 	// bytes, and a base64 data URL would have to be decoded to get at them.
 	const blob = await new Promise(resolve => sourceCanvas.toBlob(resolve, 'image/png'));
@@ -1346,7 +1528,7 @@ const downloadUnprocessedPNG = async () => {
 	const percent = clampExportPercent();
 	const source = percent < 100 ? image16.resize(percent / 100) : image16;
 
-	track('export', { ...getTrackingContext(), type: 'unprocessed', format: 'png', bit_depth: 16, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'unprocessed', format: 'png', bit_depth: 16, resize_percent: percent, ...exportSettingsProps() });
 	try {
 		const filename = exportFilename.value || inputFilename.value || 'eise_app';
 		await download16BitPNG(
@@ -1431,7 +1613,7 @@ const download16BitProcessedPNG = async () => {
 	const percent = clampExportPercent();
 	const source = percent < 100 ? sharpenedImage16.resize(percent / 100) : sharpenedImage16;
 
-	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 16, resize_percent: percent });
+	track('export', { ...getTrackingContext(), type: 'processed', format: 'png', bit_depth: 16, resize_percent: percent, ...exportSettingsProps() });
 	try {
 		const filename = exportFilename.value || inputFilename.value || 'eise_app';
 		await download16BitPNG(
@@ -1626,7 +1808,6 @@ let appliedRotation = 0; // Track what rotation has been applied to pixels
 const isAutoAligning = ref(false);
 const rgbAlignmentIsAuto = ref(false); // Track if alignment was set via Auto (to re-run after crop/rotation)
 const showManualRgbControls = ref(false); // Toggle visibility of manual RGB adjustment buttons
-const showSharpeningInfo = ref(false); // Toggle visibility of sharpening info
 
 // Edge mask state
 const edgeMaskMode = ref(false); // Whether we're editing the edge mask
@@ -1846,6 +2027,9 @@ async function loadImage(file) {
 			// worth attaching to a report.
 			stackImageBlob.value = file instanceof Blob ? file : null;
 			checkStackBrightness(props.float32Data, props.imageDimensions.width, props.imageDimensions.height);
+			// After the brightness check, so a black stack keeps the report form
+			// to itself.
+			maybeShowWelcome();
 		} else if (decoded16Bit) {
 			stackImageBlob.value = null;
 			image16 = Image16.fromFloat32Array(decoded16Bit.data, decoded16Bit.width, decoded16Bit.height);
@@ -3449,6 +3633,27 @@ canvas {
 	color: #b7ccd2;
 	text-wrap: pretty;
 }
+.pp-feature-summary {
+	display: block;
+	margin-bottom: 7px;
+}
+.pp-feature-item {
+	display: block;
+	margin-top: 7px;
+	color: var(--eise-muted-2);
+}
+/* Most sections have no summary line, so the first item sits directly under
+   the feature name. */
+.pp-feature-summary + .pp-feature-item {
+	margin-top: 0;
+}
+.pp-feature-item:first-child {
+	margin-top: 0;
+}
+.pp-feature-item strong {
+	color: var(--eise-body);
+	font-weight: 600;
+}
 .pp-features-label {
 	margin-bottom: 4px;
 	font-size: 11px;
@@ -3797,11 +4002,19 @@ canvas {
 	margin: 14px 0 0;
 	font-size: 12px;
 }
+/* A drawn icon rather than the ⓘ character: the character renders with a
+   capital I in this font, and nothing about it is adjustable. Same shape as the
+   help toggle in the export modal. */
 .info-icon {
+	display: inline-flex;
+	align-items: center;
+	vertical-align: -2px;
+	margin-left: 2px;
+	padding: 0;
+	border: none;
+	background: transparent;
 	cursor: pointer;
 	color: var(--eise-label);
-	font-size: 1.1em;
-	user-select: none;
 }
 .info-icon:hover {
 	color: var(--eise-on-dark);
@@ -3816,6 +4029,15 @@ canvas {
 	line-height: 1.55;
 	color: var(--eise-muted-2);
 }
+/* An ⓘ panel lists one paragraph per control, so it needs the spacing a single
+   block of prose did not. */
+.panel-help p {
+	margin: 0 0 8px;
+}
+.panel-help p:last-child {
+	margin-bottom: 0;
+}
+
 /* Crop | edge mask, side by side; a group in editing mode takes the full row. */
 .tool-duo {
 	display: grid;
@@ -4460,73 +4682,75 @@ canvas {
 
 .export-popup,
 .help-popup { position: relative; }
-/* The LIGHT close button, and the only popup left that is light. Scoped to it
-   on purpose: this rule used to be the unscoped base that every dark modal
-   inherited and then had to undo, which is how a new modal kept ending up with
-   a bare glyph in a box. Dark modals use PopupCloseButton and never come here. */
-.help-popup .popup-close-x {
-	position: absolute;
-	top: 12px;
-	right: 12px;
-	width: 32px;
-	height: 32px;
-	border: none;
-	background: transparent;
-	color: #666;
-	font-size: 24px;
-	line-height: 1;
-	cursor: pointer;
-	border-radius: 50%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 0;
-}
-.help-popup .popup-close-x:hover {
-	background: #f0f0f0;
-	color: #111;
-}
 
-/* Help popup */
+/* Help popup. Dark, like every other modal here: it was the last light one,
+   which is why it kept looking like a different app. The close button comes
+   from PopupCloseButton (this panel only says where it sits) and the base
+   `.popup-close-x` rule that used to live here, written for a grey glyph in a
+   round box, is gone with it. */
 .help-popup-overlay {
 	position: fixed;
-	top: 0;
-	left: 0;
-	right: 0;
-	bottom: 0;
+	inset: 0;
+	display: grid;
+	place-items: center;
 	/* See .export-popup-overlay: below the sticky header, not behind it. */
 	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
 	box-sizing: border-box;
-	background: rgba(0, 0, 0, 0.6);
-	display: flex;
-	justify-content: center;
-	align-items: center;
+	background: rgba(3, 16, 22, 0.6);
+	backdrop-filter: blur(3px);
 	z-index: 1000;
 }
 .help-popup {
-	background: #fefefe;
-	color: #333;
-	border-radius: 10px;
-	padding: 25px 30px;
-	max-width: 500px;
-	width: 90%;
+	width: 100%;
+	max-width: 640px;
 	max-height: 100%;
 	overflow-y: auto;
 	box-sizing: border-box;
-	box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+	background: var(--eise-panel);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 14px;
+	box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+	color: var(--eise-body);
+	padding-bottom: 22px;
 }
 .help-popup h3 {
-	margin: 0 0 15px 0;
-	color: #333;
+	margin: 0 0 6px;
 	font-size: 18px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--eise-bright);
 }
-.help-popup h4 {
-	margin: 20px 0 10px 0;
-	color: #333;
+.help-body {
+	padding: 0 24px;
 }
-.help-popup p {
-	margin: 8px 0;
-	line-height: 1.5;
+.help-section {
+	margin-top: 22px;
+	padding-top: 18px;
+	border-top: 1px solid var(--eise-panel-line);
+}
+/* First section sits directly under the title now that there is no intro
+   paragraph between them. */
+.help-section:first-child {
+	margin-top: 16px;
+	padding-top: 0;
+	border-top: none;
+}
+.help-section h4 {
+	margin: 0 0 10px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--eise-bright);
+}
+.help-item {
+	margin: 0 0 8px;
+	font-size: 13px;
+	line-height: 1.6;
+	color: var(--eise-body);
+}
+.help-item strong,
+.panel-help strong {
+	color: var(--eise-bright);
+	font-weight: 600;
 }
 
 /* Feature list styling - muted descriptions with bold titles */
