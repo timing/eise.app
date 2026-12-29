@@ -46,9 +46,8 @@ import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
 import { reportError } from '@/composables/useSentryReporting';
 
 // stack_ping: 2s heartbeat emitted while a stack is in flight. Fills the blind
-// spot between stack_step checkpoints — half the silent-death bucket in the
-// mediabunny funnel lives in a >2min gap after `crop_detected` with no
-// telemetry (section 11.15+ of MEDIABUNNY_RELIABILITY.md). It carries the last
+// spot between stack_step checkpoints, where a job can die after
+// `crop_detected` and send nothing at all. It carries the last
 // stack_step reached, time since that step, time since start, tab visibility
 // (a hidden tab may be throttled and look "silent"), heap usage where the
 // browser exposes it, and the running counts of unhandled errors.

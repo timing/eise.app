@@ -18,7 +18,7 @@
 
 import { useEventBus } from '@/composables/eventBus';
 
-// Was 20 (see MEDIABUNNY_RELIABILITY.md notes on "1 log gap over-cap burst").
+// Was 20, raised after bursts over the cap left a gap in the log.
 // 60 lines × 160 chars ≈ 10 KB, well under the 16 KB server prop cap.
 export const MAX_LOGS_PER_PING = 60;
 export const MAX_LOG_LINE_CHARS = 160;
