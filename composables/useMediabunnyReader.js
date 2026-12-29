@@ -1272,10 +1272,12 @@ export function useMediabunnyReader() {
 			async function processBatch(batch) {
 				if (batch.length === 0) return;
 
-				// ROI snapshot for the downstream coord shifts. The RGBA copy
-				// already applied the ROI at output time; here we just need the
-				// dimensions and the offsets used to map ROI-local → full-frame.
-				const roi = roiActive() ? preCropRegion : null;
+				// The ROI these frames were COPIED at, carried on the frames
+				// themselves. Every frame in a batch shares it — the drain below
+				// only ever takes frames that agree — so the first one speaks for
+				// all of them. Falls back to the live value for any caller that
+				// predates the stamp.
+				const roi = batch[0].roi !== undefined ? batch[0].roi : (roiActive() ? preCropRegion : null);
 				const roiW = roi ? roi.width : actualWidth;
 				const roiH = roi ? roi.height : actualHeight;
 
@@ -1513,7 +1515,14 @@ export function useMediabunnyReader() {
 					try {
 						const data = await videoFrameToRgba(frame, actualWidth, actualHeight, roiActive() ? preCropRegion : null);
 						frame.close();
-						currentBatch.push({ data, index });
+						// Stamp the ROI this copy was made at. processBatch used to
+						// read the live preCropRegion, which is fine only while
+						// nothing can be copied across an ROI change — true of the
+						// keyframe path, which flushes first, and false of the
+						// count drain, which deliberately leaves the decoder
+						// running. A frame copied at one size and read at another
+						// is a wrong stride per row: diagonal banding over black.
+						currentBatch.push({ data, index, roi: roiActive() ? preCropRegion : null });
 						bumpPass2Frame();
 					} catch (e) {
 						try { frame.close(); } catch (_) {}
@@ -1560,6 +1569,22 @@ export function useMediabunnyReader() {
 					throw tagErr(analyzeErr, 'analyze');
 				}
 			};
+			// Analyse the frames queued so far, in groups that agree on the ROI
+			// they were copied at. `all` keeps going until the queue is empty;
+			// otherwise one group goes through and any disagreeing tail leads the
+			// next drain. Never more than one group per GPU call, because the call
+			// takes a single width and height for everything it is given.
+			const drainPending = async (all = false) => {
+				do {
+					if (!currentBatch.length) return;
+					let n = 1;
+					while (n < currentBatch.length && currentBatch[n].roi === currentBatch[0].roi) n++;
+					const batch = currentBatch.slice(0, n);
+					currentBatch = currentBatch.slice(n);
+					await runBatch(batch);
+				} while (all && currentBatch.length);
+			};
+
 			// How many copied frames Pass 2 may hold before it stops and analyses
 			// them. Sized here rather than with BATCH_SIZE because it depends on the
 			// ROI, which is only known once crop detection has run.
@@ -1592,12 +1617,16 @@ export function useMediabunnyReader() {
 				// the next packet to be a keyframe (same as after configure()). Camera H.264 places
 				// keyframes every GOP (typically 30–120 frames), so we batch at those boundaries
 				// once we've accumulated at least BATCH_SIZE frames.
-				// Drain on count first: take whatever has been copied so far without
-				// flushing the decoder, so memory never waits on the next keyframe.
+				// Drain on count: take what has been copied so far without flushing
+				// the decoder, so memory never waits on the next keyframe.
+				//
+				// Only the leading run of frames that share an ROI goes through.
+				// The decoder keeps producing while we analyse, and the ROI is
+				// updated at the end of that analysis, so a batch can otherwise
+				// straddle the change. Whatever disagrees stays queued and leads
+				// the next drain.
 				if (currentBatch.length >= PASS2_MAX_PENDING) {
-					const batch = currentBatch;
-					currentBatch = [];
-					await runBatch(batch);
+					await drainPending();
 					packetsSinceFlush = 0;
 				}
 
@@ -1608,9 +1637,9 @@ export function useMediabunnyReader() {
 					// them before consuming currentBatch so the batch is
 					// complete and no stragglers land in the next batch.
 					if (pendingConversions.size) await Promise.all([...pendingConversions]);
-					const batch = currentBatch;
-					currentBatch = [];
-					await runBatch(batch);
+					// Group-wise too: a count drain may have left a tail copied at
+					// a different ROI, and flushing does not make it the same size.
+					await drainPending(true);
 					packetsSinceFlush = 0;
 				}
 
@@ -1677,8 +1706,7 @@ export function useMediabunnyReader() {
 			// Drain remaining
 			await decoder2.flush();
 			if (pendingConversions.size) await Promise.all([...pendingConversions]);
-			await runBatch(currentBatch);
-			currentBatch = [];
+			await drainPending(true);
 
 			// A pass-2 decoder failure was silently suppressed by the loop's
 			// `if (decoderError) break;` guard. Surface it now so we don't hand
