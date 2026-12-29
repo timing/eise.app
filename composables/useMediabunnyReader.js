@@ -1133,14 +1133,39 @@ export function useMediabunnyReader() {
 			// 1.5 used for per-batch updates) since the between-sample gap can be
 			// several seconds of unaccounted drift.
 			if (cropRegion && !surfaceMode && reservoirBounds) {
-				let seeded = computePreCropRegion(reservoirBounds, actualWidth, actualHeight, 2.0);
+				// On phones that 2.0 is drift insurance priced in the wrong unit.
+				// Drift scales with time and seeing, not with how big the planet
+				// is, so a 572px planet gets 1144px of margin per side and the
+				// box lands five times wider than the target: 2890x2160 of a 4K
+				// frame, 24MB per decoded frame, on the device least able to pay
+				// for it. Job 00bgmdvg died there with pass2_frames=0.
+				//
+				// The samples span the whole clip, so their bounding box already
+				// contains every position we actually saw. What the margin still
+				// has to cover is a frame at either extreme carrying a full crop
+				// box, plus a band for the gaps between samples that nobody
+				// observed. Both of those are in pixels, so say it in pixels.
+				//
+				// Math.min keeps this a shrink-only change — the worst case is
+				// the 2.0 it replaces — and enforceMinRoi below still floors the
+				// result at cropRegion.size + 100.
+				const ROI_SAFETY_PX = 200;
+				let seedFactor = 2.0;
+				if (isMobile) {
+					const biggest = reservoirBounds.reduce((m, b) =>
+						(b && !b.cutOff && b.width > 0) ? Math.max(m, b.size || Math.max(b.width, b.height)) : m, 0);
+					if (biggest > 0) seedFactor = Math.min(2.0, (cropRegion.size / 2 + ROI_SAFETY_PX) / biggest);
+				}
+				let seeded = computePreCropRegion(reservoirBounds, actualWidth, actualHeight, seedFactor);
 				seeded = enforceMinRoi(seeded);
 				if (seeded) {
 					const reduction = ((actualWidth * actualHeight) - (seeded.width * seeded.height)) / (actualWidth * actualHeight) * 100;
 					if (reduction > 10) {
 						preCropRegion = seeded;
 						preCropLoggedFor = `${seeded.width}x${seeded.height}`;
-						addLog(`ROI pre-crop seeded from reservoir: ${seeded.width}x${seeded.height} (${reduction.toFixed(0)}% smaller than full ${actualWidth}x${actualHeight})`);
+						// The margin is in the line because this is the number we
+						// will be grading, and the ping logs are where we read it.
+						addLog(`ROI pre-crop seeded from reservoir: ${seeded.width}x${seeded.height} (${reduction.toFixed(0)}% smaller than full ${actualWidth}x${actualHeight}, margin ${seedFactor.toFixed(2)}x object${seedFactor < 2 ? ', tightened for mobile' : ''})`);
 					}
 				}
 			}
