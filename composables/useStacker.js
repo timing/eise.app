@@ -102,7 +102,7 @@ export function useStacker() {
     }
     const { captureUnstackedImage, capturePostCropFrame, capturePreCropFrame } = useComparisonExport();
     const { workerUrl } = useWorkerUrl();
-    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride, getSurfaceMode, mergeStackSettings } = useProcessingState();
+    const { getMinApQuality, getApPatchSize, getPixfrac, getApSpacingScale, getApSliceLimit, getShowApChecker, getApPatchOverride, setApPatchOverride, getApSpacingOverride, setApSpacingOverride, getSurfaceMode, mergeStackSettings } = useProcessingState();
 
     /**
      * Sun/Moon mode, from shared state rather than from the caller.
@@ -857,6 +857,16 @@ export function useStacker() {
             spacing = Math.max(4, Math.round(spacing * spacingScale));
         }
 
+        // An explicit value from the alignment-point editor wins over both the
+        // derivation and the scale: it is a number someone typed after looking
+        // at the grid it produced. Still floored at 4px — below that the points
+        // overlap almost entirely and the NCC cost explodes for no new
+        // information — and still capped so a huge value cannot empty the grid.
+        const spacingOverride = getApSpacingOverride();
+        if (spacingOverride) {
+            spacing = Math.max(4, Math.min(spacingOverride, Math.max(4, Math.floor(minDim / 2))));
+        }
+
         const alignmentPoints = [];
         // A patch that overhangs the frame cannot be matched, so centres are
         // confined to half a patch in from each edge. That margin is
@@ -1450,13 +1460,21 @@ export function useStacker() {
                 width: data.width,
                 height: data.height,
                 autoPatchSize: getApPatchOverride() == null,
+                autoSpacing: getApSpacingOverride() == null,
             });
 
             const action = await awaitApReview();
-            const requested = action && Number(action.patchSize);
-            if (requested && requested !== data.patchSize) {
-                setApPatchOverride(requested);
-                addLog(`Alignment points: rebuilding at ${requested}px patches`);
+            const requestedPatch = action && Number(action.patchSize);
+            if (requestedPatch && requestedPatch !== data.patchSize) {
+                setApPatchOverride(requestedPatch);
+                addLog(`Alignment points: rebuilding at ${requestedPatch}px patches`);
+                data = build();
+                continue;
+            }
+            const requestedSpacing = action && Number(action.spacing);
+            if (requestedSpacing && requestedSpacing !== data.spacing) {
+                setApSpacingOverride(requestedSpacing);
+                addLog(`Alignment points: rebuilding at ${requestedSpacing}px spacing`);
                 data = build();
                 continue;
             }

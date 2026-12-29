@@ -92,12 +92,16 @@
 						<input type="number" min="10" step="2" v-model.number="apSizeDraft" class="number-input" />
 						px
 					</label>
+					<label class="ap-review-field">
+						Overlap
+						<input type="number" step="1" v-model.number="apOverlapDraft" class="number-input" />
+						px
+					</label>
 					<span v-if="apRebuilding" class="ap-review-status">rebuilding…</span>
 					<button type="button" class="ap-review-continue" @click="continueFromApReview">Continue stacking</button>
 				</div>
 				<p v-if="alignmentOverlay" class="frame-stats">
-					{{ alignmentOverlay.alignmentPoints.length }} alignment points · {{ alignmentOverlay.patchSize }}px patches{{ alignmentOverlay.autoPatchSize === false ? ' (manual)' : ' (measured)' }} · {{ alignmentOverlay.searchRadius }}px search
-					<template v-if="alignmentOverlay.overlapPct != null"> · {{ alignmentOverlay.overlapPct }}% overlap</template>
+					{{ alignmentOverlay.alignmentPoints.length }} alignment points · {{ alignmentOverlay.patchSize }}px patches{{ alignmentOverlay.autoPatchSize === false ? ' (manual)' : ' (measured)' }} · {{ alignmentOverlay.patchSize - alignmentOverlay.spacing }}px overlap{{ alignmentOverlay.autoSpacing === false ? ' (manual)' : '' }} · {{ alignmentOverlay.searchRadius }}px search
 					<template v-if="alignmentOverlay.localWarp === false"><br>local de-warping off, aligning globally</template>
 				</p>
 			</div>
@@ -205,11 +209,18 @@ const alignmentCanvas = ref(null);
 const apReviewOpen = ref(false);
 
 const apSizeDraft = ref(null);
+// How many pixels adjacent patches share, which is what the stats line reports
+// and the number people reason in: more overlap, more points. The grid itself
+// is laid out by SPACING, so this is converted at the edge — patch minus
+// overlap — rather than teaching the stacker a second unit.
+const apOverlapDraft = ref(null);
 const apRebuilding = ref(false);
 let apResizeTimer = null;
+let apSpacingTimer = null;
 
 function continueFromApReview() {
 	clearTimeout(apResizeTimer);
+	clearTimeout(apSpacingTimer);
 	apReviewOpen.value = false;
 	emit('ap-review-continue');
 }
@@ -232,6 +243,26 @@ watch(apSizeDraft, (val) => {
 	apResizeTimer = setTimeout(() => {
 		apRebuilding.value = true;
 		emit('ap-review-continue', { patchSize: size });
+	}, AP_RESIZE_DEBOUNCE_MS);
+});
+
+// Same debounce, same reseeding guard. Separate timer so typing in one field
+// does not cancel a rebuild already queued by the other.
+watch(apOverlapDraft, (val) => {
+	if (!apReviewOpen.value) return;
+	clearTimeout(apSpacingTimer);
+	const overlap = Math.round(Number(val));
+	if (!Number.isFinite(overlap)) return;
+	const patch = alignmentOverlay.value?.patchSize;
+	if (!patch) return;
+	// Negative overlap is a real setting: it leaves a gap between patches, which
+	// is how the grid gets sparse. The stacker clamps the extremes.
+	const spacing = patch - overlap;
+	if (spacing < 4) return;
+	if (spacing === alignmentOverlay.value?.spacing) return;
+	apSpacingTimer = setTimeout(() => {
+		apRebuilding.value = true;
+		emit('ap-review-continue', { spacing });
 	}, AP_RESIZE_DEBOUNCE_MS);
 });
 const refCandidateCanvas = ref(null);
@@ -394,6 +425,7 @@ onMounted(async () => {
 		// Set after the overlay, so the watcher above sees them equal and does
 		// not bounce straight into another rebuild.
 		apSizeDraft.value = data.patchSize;
+		apOverlapDraft.value = data.patchSize - data.spacing;
 		apRebuilding.value = false;
 		updateReferenceFrameCanvas();
 	});

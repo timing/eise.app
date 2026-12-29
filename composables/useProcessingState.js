@@ -48,6 +48,7 @@ const showApChecker = ref(false);
 // patch size is chosen by measurement, and overridden only by someone looking
 // at the grid that choice produced.
 const apPatchOverride = ref(null);
+const apSpacingOverride = ref(null);
 // Multiplier on the alignment-point grid spacing. 1 = current density.
 // Higher = sparser grid = fewer APs. AP count falls with the SQUARE of this,
 // so 2 is roughly a quarter of the alignment points. Same kind of quality-for-
@@ -287,6 +288,19 @@ export function useProcessingState() {
 
     function getApPatchOverride() {
         return apPatchOverride.value;
+    }
+
+    // Spacing in PIXELS, set from the alignment-point editor. null means the
+    // grid derives it from the patch size as usual. Mirrors the patch override
+    // rather than reusing apSpacingScale: the scale is a multiplier on a derived
+    // value, which is not a number anyone can read off the screen and type back.
+    function setApSpacingOverride(value) {
+        const n = Number(value);
+        apSpacingOverride.value = Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+    }
+
+    function getApSpacingOverride() {
+        return apSpacingOverride.value;
     }
 
     function setShowApChecker(value) {
@@ -551,6 +565,8 @@ export function useProcessingState() {
         apPatchOverride,
         setApPatchOverride,
         getApPatchOverride,
+        setApSpacingOverride,
+        getApSpacingOverride,
         apSpacingScale,
         setApSpacingScale,
         getApSpacingScale,

@@ -287,7 +287,6 @@
 				<p v-if="showMobileOptInfo" class="info-text">
 					These trade a little stack quality for memory and GPU headroom. Turn them on if stacking crashes, stalls, or runs out of memory on this device.<br>
 					<strong>Limit frames:</strong> stacks only the first N frames of the file.<br>
-					<strong>Minimal alignment detail:</strong> places far fewer alignment points. Less local distortion correction (a slightly softer stack) but a much lighter GPU load, since cost falls with the square of the spacing.<br>
 					<strong>Low-res crop detection:</strong> runs the initial "where's the object" detection at half resolution. The final stack still uses your full-resolution frames, only the detection step is coarser. Helps against "GPU buffer would exceed device limit" errors on large photos. On by default on mobile, where per-buffer memory limits are tight.
 				</p>
 
@@ -296,11 +295,6 @@
 						<input type="checkbox" v-model="enableMaxFrames" />
 						Limit frames
 						<input type="number" min="2" :max="liteModeClient ? 100 : 5000" step="1" v-model.number="selectedMaxFrames" class="number-input" :disabled="!enableMaxFrames" />
-					</label>
-
-					<label class="panel-check">
-						<input type="checkbox" v-model="minimalAlignmentDetail" />
-						Minimal alignment detail
 					</label>
 
 					<label v-if="useGPU" class="panel-check">
@@ -597,14 +591,11 @@ const effectiveApSpacingScale = computed(() =>
 		? Math.max(LITE_AP_SPACING_FLOOR, apSpacingScale.value || 1)
 		: (apSpacingScale.value || 1)
 );
-// The UI exposes a single on/off: full density or the minimal end of the scale.
-// The underlying scale stays continuous (persisted values from the old slider
-// still load and still work), the checkbox just picks the two useful ends.
-const MINIMAL_AP_SPACING = 3;
-const minimalAlignmentDetail = computed({
-	get: () => apSpacingScale.value >= 2.5,
-	set: (on) => { apSpacingScale.value = on ? MINIMAL_AP_SPACING : 1; }
-});
+// No UI any more. Alignment-point density is set in pixels in the alignment-point
+// editor, where the grid it produces is on screen next to it; a checkbox called
+// "minimal alignment detail" asked a question nobody could answer by looking.
+// The scale itself stays so persisted values from the old control still load,
+// and so lite mode keeps a lever if it ever needs one.
 const effectiveQualityMode = computed(() => {
 	if (liteMode.value) return 'percentage';
 	return qualityMode.value;
@@ -635,10 +626,11 @@ function loadSettings() {
 			if (settings.targetType) targetType.value = settings.targetType;
 			if (settings.minApQuality !== undefined) minApQuality.value = settings.minApQuality;
 			if (typeof settings.showApChecker === 'boolean') showApCheckerValue.value = settings.showApChecker;
-			// Snap to the two ends the checkbox can express: a persisted mid-scale
-			// value from the old slider would otherwise reduce detail while the
-			// checkbox showed unchecked.
-			if (settings.apSpacingScale !== undefined) apSpacingScale.value = settings.apSpacingScale >= 2.5 ? MINIMAL_AP_SPACING : 1;
+			// Nothing sets this any more, but a value persisted by the old control
+			// would otherwise keep thinning the grid forever with no UI to show
+			// it, let alone undo it. Load it back to full density and let the
+			// alignment-point editor be the only place density is decided.
+			apSpacingScale.value = 1;
 			if (settings.pixfrac !== undefined) pixfrac.value = settings.pixfrac;
 			if (settings.drizzleMethod) drizzleMethod.value = settings.drizzleMethod;
 			if (settings.processingBackend === 'gpu' || settings.processingBackend === 'cpu') {
