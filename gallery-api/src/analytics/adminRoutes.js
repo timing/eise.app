@@ -32,6 +32,21 @@ function siteId(c) {
   return String(s).slice(0, 64);
 }
 
+// Several sites at once, for a view that is about the feedback rather than
+// about one surface: a rating written in the desktop app and one written on
+// the website are the same kind of thing and belong in the same list. Takes
+// the same `site_id` parameter, comma-separated.
+function siteIdList(c) {
+  const raw = c.req.query('site_id');
+  if (!raw) return [];
+  const seen = new Set();
+  for (const part of String(raw).split(',')) {
+    const s = part.trim().slice(0, 64);
+    if (s) seen.add(s);
+  }
+  return [...seen].slice(0, 8);
+}
+
 function includeAdmin(c) {
   const v = c.req.query('include_admin');
   return v === '1' || v === 'true' ? 1 : 0;
@@ -740,8 +755,8 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
   // table splits on; the columns that only apply to one of them come back null
   // for the other.
   app.get('/stack-feedback', async c => {
-    const site = siteId(c);
-    if (!site) return c.json({ error: 'site_id required' }, 400);
+    const feedbackSites = siteIdList(c);
+    if (!feedbackSites.length) return c.json({ error: 'site_id required' }, 400);
     const { from, to } = parseRange(c);
     const inc = includeAdmin(c);
     const incBots = includeBots(c);
@@ -751,6 +766,10 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
     const res = await db.execute({
       sql: `
         SELECT ts,
+               -- Which surface it came from. The desktop app reports under
+               -- eise-electron and the website under eise-prod, and the page
+               -- shows both at once, so the row has to say which.
+               site_id,
                event_name AS kind,
                CAST(json_extract(props_json, '$.rating') AS INTEGER) AS rating,
                json_extract(props_json, '$.category')      AS category,
@@ -776,14 +795,15 @@ export function createAnalyticsAdminRoutes({ db, storage }) {
                json_extract(props_json, '$.stacking_mode') AS stacking_mode,
                json_extract(props_json, '$.stack_job_id')  AS stack_job_id
         FROM events
-        WHERE site_id = ? AND event_name IN ('stack_rating', 'stack_report')
+        WHERE site_id IN (${feedbackSites.map(() => '?').join(', ')})
+          AND event_name IN ('stack_rating', 'stack_report')
           AND ts >= ? AND ts < ?
           AND (? = 1 OR COALESCE(role, '') != 'admin')
           AND (? = 1 OR bot IS NULL)${osF.sql}
         ORDER BY ts DESC
         LIMIT ?
       `,
-      args: [site, from, to, inc, incBots, ...osF.args, limit],
+      args: [...feedbackSites, from, to, inc, incBots, ...osF.args, limit],
     });
     return c.json({ items: res.rows });
   });

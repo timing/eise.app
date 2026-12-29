@@ -4,6 +4,12 @@
 			<div class="control">
 				<label>Site</label>
 				<select v-model="siteId" @change="onSiteChange">
+					<!-- Both surfaces together is the default: a rating is a rating
+					     whether it was written in the browser or in the desktop app,
+					     and reading them apart meant the handful from the app went
+					     unread. The single-site options stay for when the question
+					     really is about one of them. -->
+					<option :value="BOTH_SITES">Website + desktop app</option>
 					<option v-for="s in sites" :key="s.site_id" :value="s.site_id">
 						{{ s.site_id }} ({{ s.events }})
 					</option>
@@ -41,6 +47,7 @@
 					<span class="ratings-dist">{{ reportCount }} reports</span>
 					<span class="ratings-dist">{{ withEmail }} left an email</span>
 					<span class="ratings-dist">{{ withImage }} sent their stack</span>
+					<span v-if="siteSplit.length > 1" class="ratings-dist">{{ siteSplitText }}</span>
 				</span>
 			</h3>
 			<div v-if="loading" class="chart-loading">Loading…</div>
@@ -51,6 +58,7 @@
 					<tr>
 						<th class="col-expand"></th>
 						<th>When</th>
+						<th>Where</th>
 						<th>What</th>
 						<th>Email</th>
 						<th>Note</th>
@@ -69,6 +77,7 @@
 									:class="{ open: isOpen(row) }">▸</span>
 							</td>
 							<td class="col-when">{{ formatTs(row.ts) }}</td>
+							<td class="col-where">{{ whereLabel(row.site_id) }}</td>
 							<td class="col-what">
 								<span v-if="row.kind === 'stack_rating'" class="rating-cell">{{ '★'.repeat(row.rating || 0)
 									}}<span class="rating-dim">{{ '★'.repeat(5 - (row.rating || 0)) }}</span></span>
@@ -103,7 +112,7 @@
 							</td>
 						</tr>
 						<tr v-if="isOpen(row)" class="row-image">
-							<td :colspan="7">
+							<td :colspan="8">
 								<div class="image-pane">
 									<div v-if="imageState(row) === 'loading'" class="chart-loading">Loading the stack…</div>
 									<div v-else-if="imageState(row) === 'error'" class="breakdown-empty">
@@ -154,8 +163,21 @@ const CATEGORY_LABELS = {
 	other: 'Something else',
 };
 
+// The two surfaces people actually send feedback from. Asked for as one
+// comma-separated site_id, which /admin/analytics/stack-feedback accepts, so
+// the cap of 200 applies to the merged list rather than to each half.
+const BOTH_SITES = 'eise-prod,eise-electron';
+
+// What to call each surface in the Where column. Anything not listed shows its
+// raw site_id, which is right for the odd one (eise-dev, a smoke test) that
+// has no friendly name to give.
+const SITE_LABELS = {
+	'eise-prod': 'Website',
+	'eise-electron': 'Desktop app',
+};
+
 const sites = ref([]);
-const siteId = ref('');
+const siteId = ref(BOTH_SITES);
 const rangeKey = ref('90d');
 const only = ref('');
 
@@ -188,6 +210,19 @@ const ratingRows = computed(() => allItems.value.filter(r => r.kind === 'stack_r
 const ratingCount = computed(() => ratingRows.value.length);
 const reportCount = computed(() => allItems.value.filter(r => r.kind === 'stack_report').length);
 
+// Only shown when more than one surface is in view, where the totals above it
+// would otherwise hide that the desktop app contributed five of them.
+const siteSplit = computed(() => {
+	const counts = new Map();
+	for (const r of allItems.value) {
+		counts.set(r.site_id, (counts.get(r.site_id) || 0) + 1);
+	}
+	return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+});
+const siteSplitText = computed(
+	() => siteSplit.value.map(([site, n]) => `${n} from the ${whereLabel(site).toLowerCase()}`).join(', ')
+);
+
 const ratingsAverage = computed(() => {
 	if (!ratingRows.value.length) return '0.0';
 	const sum = ratingRows.value.reduce((s, r) => s + Number(r.rating || 0), 0);
@@ -199,8 +234,9 @@ onMounted(async () => {
 	if (storedRange && ranges.find(r => r.key === storedRange)) rangeKey.value = storedRange;
 	const storedSite = localStorage.getItem(SITE_STORAGE_KEY);
 	await fetchSites();
-	if (storedSite && sites.value.find(s => s.site_id === storedSite)) siteId.value = storedSite;
-	if (!siteId.value && sites.value.length) siteId.value = sites.value[0].site_id;
+	if (storedSite === BOTH_SITES || (storedSite && sites.value.find(s => s.site_id === storedSite))) {
+		siteId.value = storedSite;
+	}
 	if (siteId.value) fetchFeedback();
 });
 
@@ -271,8 +307,9 @@ async function fetchFeedback() {
 }
 
 // ts alone is not unique enough: a rating and its report can share a millisecond
-// when both are submitted from the same form session.
-const rowKey = (r) => `${r.ts}-${r.kind}-${r.stack_job_id || r.filename || ''}`;
+// when both are submitted from the same form session. The site is in there too
+// now that two of them share one list.
+const rowKey = (r) => `${r.site_id}-${r.ts}-${r.kind}-${r.stack_job_id || r.filename || ''}`;
 const isOpen = (r) => openRows.value.has(rowKey(r));
 // Sizes exist to be read against the server's 20MB cap, so bytes are the one
 // unit that does not help.
@@ -317,6 +354,7 @@ function formatTs(ts) {
 }
 
 const categoryLabel = (value) => CATEGORY_LABELS[value] || value;
+const whereLabel = (value) => SITE_LABELS[value] || value || 'unknown';
 
 function downloadName(row) {
 	const base = (row.filename || row.stack_job_id || 'stack').replace(/[^\w.-]+/g, '_');
@@ -333,6 +371,7 @@ function mailto(r) {
 		r.filename ? `File: ${r.filename}` : null,
 		`Job: ${r.stack_job_id || 'unknown'}`,
 		`Input: ${[r.file_type, r.reader].filter(Boolean).join(' / ') || '?'}`,
+		`Where: ${whereLabel(r.site_id)}`,
 	].filter(Boolean);
 	return `mailto:${encodeURIComponent(r.email)}?subject=${encodeURIComponent('Your eise.app stack')}&body=${encodeURIComponent(lines.join('\n'))}`;
 }
@@ -380,6 +419,7 @@ function mailto(r) {
 /* ── this tab's own ─────────────────────────────────────────────────────── */
 .col-expand { width: 22px; padding-right: 0; }
 .col-when { white-space: nowrap; color: #666; }
+.col-where { white-space: nowrap; color: #666; }
 .col-what { white-space: nowrap; }
 .col-note { max-width: 32ch; }
 .col-input { white-space: nowrap; }
