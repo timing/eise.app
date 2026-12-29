@@ -11,7 +11,7 @@
 <div class="page-layout pp-layout">
 	<div class="panel" :class="{ 'controls-disabled': !imageLoaded }">
 		<!-- Controls always visible, but disabled when no image -->
-		<div class="controls">
+		<div class="controls" :class="{ 'is-tabbed': tabbedControls }">
 			<div class="processing-indicator" v-if="isProcessing">
 				<div class="spinner"></div>
 				<!-- Deconvolution is the one step long enough that a bare
@@ -24,7 +24,19 @@
 			     Sharpening (wavelets, unsharp mask or deconvolution) →
 			     Color Adjustments → Crop → Rotation -->
 
-			<div class="panel-section color-balance-section">
+			<!-- Narrow screens only. The panel sits UNDER the image there, so all
+			     four sections open at once would push the stack off the screen the
+			     moment you touch a slider. One section at a time keeps the image
+			     and the control you are dragging on the same screen. The strip
+			     scrolls sideways because the four names do not fit a phone. -->
+			<div v-if="tabbedControls" class="pp-tabs" role="tablist" aria-label="Post-processing sections">
+				<button v-for="tab in controlTabs" :key="tab.key" type="button" class="pp-tab" role="tab"
+					:aria-selected="activeTab === tab.key"
+					:class="{ active: activeTab === tab.key }"
+					@click="activeTab = tab.key">{{ tab.label }}</button>
+			</div>
+
+			<div class="panel-section color-balance-section" v-show="sectionShown('colorBalance')">
 				<h4 class="panel-label">Color Balance <button type="button" class="info-icon" :aria-label="`About color balance`" :aria-expanded="openHelpSection === 'colorBalance'" @click="toggleHelp('colorBalance')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
 				<div v-if="openHelpSection === 'colorBalance'" class="info-text panel-help">
 					<p v-for="item in helpItems('colorBalance')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
@@ -65,10 +77,10 @@
 				</div>
 			</div>
 
-			<div class="panel-section sharpening-frame">
+			<div class="panel-section sharpening-frame" v-show="sectionShown('sharpening')">
 				<div class="sharpen-head">
 					<h4 class="panel-label">Sharpening <button type="button" class="info-icon" :aria-label="`About sharpening`" :aria-expanded="openHelpSection === 'sharpening'" @click="toggleHelp('sharpening')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
-					<label class="panel-check sharpen-advanced">
+					<label v-if="!simpleSharpenOnly" class="panel-check sharpen-advanced">
 						<input type="checkbox" v-model="advancedSharpen" @change="applyProcessing" />
 						<span>Advanced</span>
 					</label>
@@ -76,7 +88,7 @@
 				<div v-if="openHelpSection === 'sharpening'" class="info-text panel-help sharpening-info">
 					<p v-for="item in helpItems('sharpening')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
 				</div>
-				<div class="seg-group sharpening-tabs" v-if="!advancedSharpen">
+				<div class="seg-group sharpening-tabs" v-if="!advancedSharpen && !simpleSharpenOnly">
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'wavelets' }" @click="setSharpeningMethod('wavelets')">Wavelets</button>
 					<button class="seg-btn" :class="{ active: sharpeningMethod === 'usm' }" @click="setSharpeningMethod('usm')">Unsharp Mask</button>
 					<button v-if="deconvSupported" class="seg-btn" :class="{ active: sharpeningMethod === 'deconv' }" @click="setSharpeningMethod('deconv')">Deconv</button>
@@ -87,13 +99,13 @@
 
 				<!-- Deconvolution has no luminance-only mode: it solves each
 				     channel against its own PSF, which is the point of it. -->
-				<label v-if="!advancedSharpen && (sharpeningMethod === 'wavelets' || sharpeningMethod === 'usm')" class="panel-check luminance-only-option">
+				<label v-if="simpleSharpenOnly || (!advancedSharpen && (sharpeningMethod === 'wavelets' || sharpeningMethod === 'usm'))" class="panel-check luminance-only-option">
 					<input type="checkbox" v-model="sharpenLuminanceOnly" @change="applyProcessing" />
 					<span>Luminance only <span class="check-hint">(reduces color noise)</span></span>
 				</label>
 
-				<h5 class="band-head" v-if="advancedSharpen && deconvSupported">Deconvolution</h5>
-				<div class="slider-row sharpening-content" v-if="advancedSharpen ? deconvSupported : sharpeningMethod === 'deconv'">
+				<h5 class="band-head" v-if="!simpleSharpenOnly && advancedSharpen && deconvSupported">Deconvolution</h5>
+				<div class="slider-row sharpening-content" v-if="!simpleSharpenOnly && (advancedSharpen ? deconvSupported : sharpeningMethod === 'deconv')">
 					<label for="deconv-radius">PSF size</label>
 					<input id="deconv-radius" type="range" min="0" max="8" step="0.1" v-model="deconvRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ deconvRadius > 0 ? deconvRadius : 'Off' }}</span>
@@ -102,7 +114,7 @@
 					<span class="panel-value">{{ deconvIterations }}</span>
 				</div>
 
-				<div class="slider-row sharpening-content" v-if="!advancedSharpen && sharpeningMethod === 'usm'">
+				<div class="slider-row sharpening-content" v-if="!simpleSharpenOnly && !advancedSharpen && sharpeningMethod === 'usm'">
 					<label for="usm-radius">Radius</label>
 					<input id="usm-radius" type="range" min="0.5" max="10" step="0.1" v-model="usmRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ usmRadius }}</span>
@@ -114,7 +126,7 @@
 					<span class="panel-value">{{ usmThreshold }}</span>
 				</div>
 
-				<div class="slider-row sharpening-content" v-if="!advancedSharpen && sharpeningMethod === 'wavelets'">
+				<div class="slider-row sharpening-content" v-if="simpleSharpenOnly || (!advancedSharpen && sharpeningMethod === 'wavelets')">
 					<label for="wav-radius">Radius</label>
 					<input id="wav-radius" type="range" min="0" max="5" step="0.1" v-model="waveletsRadius" @input="applyProcessing"/>
 					<span class="panel-value">{{ waveletsRadius }}</span>
@@ -126,7 +138,7 @@
 					<span class="panel-value">{{ postNoiseReduction > 0 ? postNoiseReduction : 'Off' }}</span>
 				</div>
 
-				<template v-if="advancedSharpen">
+				<template v-if="advancedSharpen && !simpleSharpenOnly">
 					<div class="band-head-row">
 						<h5 class="band-head">Band sharpening</h5>
 						<button type="button" class="band-reset" @click="resetBands">Reset</button>
@@ -180,7 +192,7 @@
 				</template>
 			</div>
 
-			<div class="panel-section">
+			<div class="panel-section" v-show="sectionShown('colorAdjustments')">
 				<h4 class="panel-label">Color Adjustments <button type="button" class="info-icon" :aria-label="`About color adjustments`" :aria-expanded="openHelpSection === 'colorAdjustments'" @click="toggleHelp('colorAdjustments')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
 				<div v-if="openHelpSection === 'colorAdjustments'" class="info-text panel-help">
 					<p v-for="item in helpItems('colorAdjustments')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
@@ -208,35 +220,41 @@
 				</div>
 			</div>
 
-			<!-- Crop + edge mask share one row to save vertical space (per design).
-			     Either group spans the full width while its editing mode is active,
-			     so the hint text and Apply/Cancel are not squeezed into a half. -->
-			<div class="panel-section tool-duo">
-				<div class="crop-controls" :class="{ 'is-active': cropMode }">
-					<button v-if="!cropMode" class="panel-btn" @click="startCropMode">Select crop area</button>
-					<button v-if="!cropMode && canUndoCrop" class="panel-btn undo-crop" @click="undoCrop">Undo crop</button>
-					<template v-if="cropMode">
-						<span class="crop-hint">Click and drag on the image to select area</span>
-						<button class="btn-primary" @click="applyCrop" :disabled="!cropSelection">Apply crop</button>
-						<button class="panel-btn cancel-crop" @click="cancelCrop">Cancel</button>
-					</template>
+			<!-- Crop, edge mask and rotation are one section: all three change the
+			     frame rather than the pixels inside it, and three one-line sections
+			     in a row read as leftovers. Crop + edge mask share one row to save
+			     vertical space (per design); either group spans the full width
+			     while its editing mode is active, so the hint text and
+			     Apply/Cancel are not squeezed into a half. -->
+			<div class="panel-section geometry-section" v-show="sectionShown('geometry')">
+				<h4 class="panel-label">Crop &amp; Rotation <button type="button" class="info-icon" :aria-label="`About crop and rotation`" :aria-expanded="openHelpSection === 'geometry'" @click="toggleHelp('geometry')"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" stroke-linecap="round" /><circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none" /></svg></button></h4>
+				<div v-if="openHelpSection === 'geometry'" class="info-text panel-help">
+					<p v-for="item in helpItems('geometry')" :key="item.term"><strong>{{ item.term }}</strong> {{ item.desc }}</p>
 				</div>
-				<div class="edge-mask-controls" :class="{ 'is-active': edgeMaskMode }">
-					<button v-if="!edgeMaskMode && !edgeMaskEnabled" class="panel-btn" @click="startEdgeMaskMode">Add edge mask</button>
-					<button v-if="!edgeMaskMode && edgeMaskEnabled" class="panel-btn" @click="startEdgeMaskMode">Edit edge mask</button>
-					<button v-if="!edgeMaskMode && edgeMaskEnabled" class="panel-btn remove-mask" @click="removeEdgeMask">Remove</button>
-					<template v-if="edgeMaskMode">
-						<span class="edge-mask-hint">Drag circle to move, drag edge to resize</span>
-						<button class="btn-primary" @click="applyEdgeMask">Apply</button>
-						<button class="panel-btn cancel-mask" @click="cancelEdgeMask">Cancel</button>
-					</template>
+				<div class="tool-duo">
+					<div class="crop-controls" :class="{ 'is-active': cropMode }">
+						<button v-if="!cropMode" class="panel-btn" @click="startCropMode">Select crop area</button>
+						<button v-if="!cropMode && canUndoCrop" class="panel-btn undo-crop" @click="undoCrop">Undo crop</button>
+						<template v-if="cropMode">
+							<span class="crop-hint">Click and drag on the image to select area</span>
+							<button class="btn-primary" @click="applyCrop" :disabled="!cropSelection">Apply crop</button>
+							<button class="panel-btn cancel-crop" @click="cancelCrop">Cancel</button>
+						</template>
+					</div>
+					<div class="edge-mask-controls" :class="{ 'is-active': edgeMaskMode }">
+						<button v-if="!edgeMaskMode && !edgeMaskEnabled" class="panel-btn" @click="startEdgeMaskMode">Add edge mask</button>
+						<button v-if="!edgeMaskMode && edgeMaskEnabled" class="panel-btn" @click="startEdgeMaskMode">Edit edge mask</button>
+						<button v-if="!edgeMaskMode && edgeMaskEnabled" class="panel-btn remove-mask" @click="removeEdgeMask">Remove</button>
+						<template v-if="edgeMaskMode">
+							<span class="edge-mask-hint">Drag circle to move, drag edge to resize</span>
+							<button class="btn-primary" @click="applyEdgeMask">Apply</button>
+							<button class="panel-btn cancel-mask" @click="cancelEdgeMask">Cancel</button>
+						</template>
+					</div>
 				</div>
-			</div>
 
-			<div class="panel-section">
-				<h4 class="panel-label">Rotation</h4>
-				<div class="slider-row">
-					<label for="pp-rotation">Angle</label>
+				<div class="slider-row rotation-row">
+					<label for="pp-rotation">Rotation</label>
 					<input id="pp-rotation" type="range" min="-180" max="180" step="0.1" v-model.number="rotation" @input="previewRotation" @change="applyRotation" />
 					<span class="panel-value">{{ rotation }}°</span>
 				</div>
@@ -284,11 +302,16 @@
 		</div>
 		<template v-else>
 			<ZoomableCanvas ref="zoomableCanvasRef" id="postProcessCanvas" @canvasReady="handleCanvasReady" :disableDrag="cropMode || edgeMaskMode" :previewRotation="previewRotationAngle">
-				<template #info v-if="sourceFile">
+				<!-- Dropped on a phone: the name of the file is in the export
+				     dialog and in the tab title, and this line costs a row of the
+				     bar that sits between you and the image. -->
+				<template #info v-if="sourceFile && !hideFileName">
 					<FileMetaCard :file="sourceFile" :profile="sourceColorProfile" flat inline />
 				</template>
-				<!-- Filled by BatchPostProcessor when there is a set to step through. -->
-				<template #nav>
+				<!-- Filled by BatchPostProcessor when there is a set to step
+				     through. Passed on only when there is one, so the row it
+				     shares with the filename can disappear with it. -->
+				<template #nav v-if="$slots.nav">
 					<slot name="nav"></slot>
 				</template>
 				<template #overlay>
@@ -310,7 +333,7 @@
 						     button that vanishes reads as a bug, and the stars are
 						     a receipt that the rating was received. -->
 						<button
-							v-if="canGiveFeedback"
+							v-if="canGiveFeedback && !compactToolbar"
 							class="btn-primary btn-rate"
 							:class="{ 'is-rated': currentJobRating }"
 							:disabled="!!currentJobRating"
@@ -327,11 +350,14 @@
 							title="Something wrong with this stack?"
 							@click="openFeedback('report', 'manual')">
 							<span class="btn-icon">⚑</span>
-							<span>Report bad stack</span>
+							<!-- "Report" alone on the narrowest phones: with the full
+							     label the bar needs 400px and wraps to two rows below
+							     that. -->
+							<span>Report<span class="report-qualifier"> bad stack</span></span>
 						</button>
 					</div>
 					<div class="toolbar-actions">
-						<button class="btn-primary btn-publish" @click="openPublishModal('toolbar')" title="Add this stack to the Eise Gallery">
+						<button v-if="!compactToolbar" class="btn-primary btn-publish" @click="openPublishModal('toolbar')" title="Add this stack to the Eise Gallery">
 							<span class="btn-icon btn-icon-plus">+</span>
 							<span>Add to gallery</span>
 						</button>
@@ -347,6 +373,16 @@
 							</button>
 							<div v-if="showKebabMenu" class="kebab-backdrop" @click="showKebabMenu = false"></div>
 							<div v-if="showKebabMenu" class="kebab-dropdown">
+								<!-- Same two buttons as the bar on a wider screen, and the
+								     same trigger name in the tracking, so the funnel does
+								     not split by screen size. -->
+								<template v-if="compactToolbar">
+									<button v-if="canGiveFeedback" :disabled="!!currentJobRating"
+										@click="showKebabMenu = false; openFeedback('rate', 'toolbar')">
+										{{ currentJobRating ? `Rated ${'★'.repeat(currentJobRating)}` : 'Rate this stack' }}
+									</button>
+									<button @click="showKebabMenu = false; openPublishModal('toolbar')">Add to gallery</button>
+								</template>
 								<button @click="showHelpPopup = true; showKebabMenu = false">Post Processor Help</button>
 								<button @click="loadAnotherImage">Load another image</button>
 								<button @click="startNewStack">Start new stack</button>
@@ -976,10 +1012,10 @@ const helpSections = [
 		title: 'Sharpening',
 		items: [
 			{ term: 'Wavelets', desc: 'Boosts detail at a chosen size. Radius picks the size, amount decides how hard. If the grain comes up with it, raise denoise.' },
-			{ term: 'Unsharp mask', desc: 'Another way to make edges stand out. Sometimes better than wavelets, sometimes worse, so try both. Raise the threshold to leave flat areas alone.' },
-			{ term: 'Deconvolution', desc: 'Works backwards from the blur instead of boosting edges. Set the PSF size to roughly the blur in your image. If you see rings around bright edges, lower the iterations.', when: 'deconv' },
+			{ term: 'Unsharp mask', desc: 'Another way to make edges stand out. Sometimes better than wavelets, sometimes worse, so try both. Raise the threshold to leave flat areas alone.', wide: true },
+			{ term: 'Deconvolution', desc: 'Works backwards from the blur instead of boosting edges. Set the PSF size to roughly the blur in your image. If you see rings around bright edges, lower the iterations.', when: 'deconv', wide: true },
 			{ term: 'Luminance only', desc: 'If sharpening brings up color noise, turn this on. It can desaturate a little, so raise saturation or vibrance to compensate.' },
-			{ term: 'Advanced', desc: 'Several wavelet layers instead of one, with a fader each, from 1-2 px grain up to 16-32 px bands. That way you can bring out fine surface detail and broad bands, like the belts on Jupiter, at the same time. If a layer brings up grain, raise its noise floor.' },
+			{ term: 'Advanced', desc: 'Several wavelet layers instead of one, with a fader each, from 1-2 px grain up to 16-32 px bands. That way you can bring out fine surface detail and broad bands, like the belts on Jupiter, at the same time. If a layer brings up grain, raise its noise floor.', wide: true },
 		],
 	},
 	{
@@ -996,7 +1032,7 @@ const helpSections = [
 	},
 	{
 		key: 'geometry',
-		title: 'Crop, edge mask and rotation',
+		title: 'Crop & rotation',
 		items: [
 			{ term: 'Crop', desc: 'Drag a box on the image and cut away the empty sky around the subject. It can be undone.' },
 			{ term: 'Edge mask', desc: 'Fills everything outside a circle with the true background color, which removes the colored fringe that rings a planet.' },
@@ -1021,7 +1057,93 @@ const visibleHelpSections = computed(() => helpSections.map(s => ({
 	...s,
 	items: s.items.filter(i => i.when !== 'deconv' || deconvSupported.value),
 })));
-const helpItems = (key) => visibleHelpSections.value.find(s => s.key === key)?.items || [];
+/* The ⓘ in the panel, unlike the empty page and the Help popup, may only
+   describe controls that are actually on screen: the narrow panel offers
+   wavelets alone, so `wide` items would point at buttons that are not there. */
+const helpItems = (key) => (visibleHelpSections.value.find(s => s.key === key)?.items || [])
+	.filter(i => !i.wide || !tabbedControls.value);
+
+/**
+ * One section at a time, on a screen too narrow for two columns.
+ *
+ * Below this width app.vue drops the layout to a single column, which used to
+ * put the whole control panel between the top of the page and the stack: you
+ * had to scroll past every slider to see the image you were adjusting. The
+ * content column comes first there (see the media query at the bottom of this
+ * file) and the panel under it collapses to one section, picked from a strip
+ * that scrolls sideways because four names do not fit a phone.
+ *
+ * 760 is app.vue's own stacking breakpoint. Keep the two in step: tabs on a
+ * two-column layout would hide controls for no reason, and a one-column
+ * layout without them puts the sliders back above the image.
+ */
+function mediaFlag(query) {
+	const flag = ref(false);
+	let mql = null;
+	const sync = (e) => { flag.value = e.matches; };
+	onMounted(() => {
+		// Server-rendered and prerendered output is the wide layout; the flag
+		// flips on mount, before anything is painted.
+		if (typeof window === 'undefined' || !window.matchMedia) return;
+		mql = window.matchMedia(query);
+		flag.value = mql.matches;
+		mql.addEventListener('change', sync);
+	});
+	onUnmounted(() => {
+		mql?.removeEventListener('change', sync);
+	});
+	return flag;
+}
+
+/* 760 is app.vue's own stacking breakpoint. Keep the two in step: tabs on a
+   two-column layout would hide controls for no reason, and a one-column layout
+   without them puts the sliders back above the image. */
+const tabbedControls = mediaFlag('(max-width: 760px)');
+
+/* The filename line above the image. Dropped on a phone, where it costs a whole
+   row of the bar and the name is already in the export dialog. */
+const hideFileName = mediaFlag('(max-width: 600px)');
+
+/**
+ * When Rate and Add to gallery move into the kebab.
+ *
+ * Two ranges, not one, because the bar is as wide as the CONTENT COLUMN, and
+ * that column does not shrink with the window - it jumps back up when the
+ * settings panel stops sitting beside it. Measured, with the widest labels
+ * ("Rated ★★★★★", "Report bad stack"), the four buttons plus the kebab need
+ * about 620px of bar and wrap below it:
+ *
+ *   two columns   1050px window → 620px bar → fits;  1040 → wraps
+ *   ↓ 760px: the panel drops below the image, the bar goes full width
+ *   one column     660px window → 618px bar → fits;   650 → wraps
+ *
+ * So 681-760px is roomier than 1000px is, and a single max-width would compact
+ * the bar exactly where it has the most space. Both numbers carry a little
+ * slack over the measured wrap.
+ */
+const compactToolbar = mediaFlag('(min-width: 761px) and (max-width: 1060px), (max-width: 680px)');
+
+const controlTabs = [
+	{ key: 'colorBalance', label: 'Color balance' },
+	{ key: 'sharpening', label: 'Sharpening' },
+	{ key: 'colorAdjustments', label: 'Color adjustments' },
+	{ key: 'geometry', label: 'Crop & rotation' },
+];
+const activeTab = ref('colorBalance');
+const sectionShown = (key) => !tabbedControls.value || activeTab.value === key;
+
+/* The narrow panel offers wavelets and nothing else: the method picker, the
+   unsharp mask, deconvolution and the band faders all need width this layout
+   does not have, and deconvolution is off on these devices anyway (lite mode).
+   What runs has to match what is shown, so arriving here puts the method back
+   to plain wavelets rather than leaving an invisible setting applied. */
+const simpleSharpenOnly = computed(() => tabbedControls.value);
+watch(tabbedControls, (narrow) => {
+	if (!narrow) return;
+	if (!advancedSharpen.value && sharpeningMethod.value === 'wavelets') return;
+	advancedSharpen.value = false;
+	setSharpeningMethod('wavelets');
+});
 
 // One ⓘ open at a time, keyed by section. The panel is narrow enough that two
 // open explanations push the controls off the screen.
@@ -1338,6 +1460,28 @@ function onPublishBack() {
 const { $ffmpeg, $loadFFmpeg } = useNuxtApp();
 
 const zoomableCanvasRef = ref(null);
+
+/**
+ * How a freshly loaded image is framed.
+ *
+ * 100% and centred everywhere else, as before. On the narrow layout the frame
+ * is only 42vh tall, so a stack of any size opens clipped: you would land on
+ * the page looking at the middle of a planet with no way to tell what you are
+ * adjusting. There it fits to the frame instead, and only when the image is
+ * actually bigger than the frame - fitting a small one would blow it up past
+ * its own pixels.
+ */
+function frameLoadedCanvas() {
+	const view = zoomableCanvasRef.value;
+	if (!view) return;
+	const el = canvas?.value;
+	const box = el?.parentElement?.getBoundingClientRect();
+	if (tabbedControls.value && el && box && (el.width > box.width || el.height > box.height)) {
+		view.fitToView();
+		return;
+	}
+	view.centerCanvas();
+}
 let canvas;
 let useWebGL2 = false;
 
@@ -2079,9 +2223,9 @@ async function loadImage(file) {
 
 		isLoadingImage.value = false;
 
-		// Center the canvas in its container
+		// Frame the canvas in its container
 		nextTick(() => {
-			zoomableCanvasRef.value?.centerCanvas();
+			frameLoadedCanvas();
 		});
 
 		// Run processing immediately (skip debounce) so the processed image appears quickly
@@ -3703,6 +3847,21 @@ canvas {
 	grid-template-columns: 190px 1fr;
 	padding: 14px 0;
 }
+/* The global rule drops these rows to one column on a phone; this override is
+   more specific than it, so it has to step aside at the same width or the
+   feature name keeps half the screen and the text reads a word at a time. */
+@media (max-width: 560px) {
+	.pp-features :deep(.spec-row) {
+		grid-template-columns: 1fr;
+		gap: 4px;
+	}
+}
+
+@media (max-width: 400px) {
+	.report-qualifier {
+		display: none;
+	}
+}
 
 /* Toolbar actions wrapper */
 .toolbar-actions,
@@ -3824,6 +3983,16 @@ canvas {
 .kebab-dropdown button:hover {
 	background: rgba(255, 255, 255, 0.07);
 	color: var(--eise-bright);
+}
+/* Rating, once it is in: the item stays as the receipt the button used to be,
+   with nothing left to click. */
+.kebab-dropdown button:disabled {
+	color: var(--eise-muted-2);
+	cursor: default;
+}
+.kebab-dropdown button:disabled:hover {
+	background: none;
+	color: var(--eise-muted-2);
 }
 
 /* ---- Advanced band sharpening -------------------------------------- */
@@ -4078,6 +4247,11 @@ canvas {
 	margin-bottom: 0;
 }
 
+/* Rotation is the second half of the crop & rotation section, so it needs the
+   air a section border used to give it. */
+.rotation-row {
+	margin-top: 16px;
+}
 /* Crop | edge mask, side by side; a group in editing mode takes the full row. */
 .tool-duo {
 	display: grid;
@@ -4791,6 +4965,82 @@ canvas {
 .panel-help strong {
 	color: var(--eise-bright);
 	font-weight: 600;
+}
+
+/* ------------------------------------------------------------------
+   Narrow screens: image first, controls as tabs under it.
+   ------------------------------------------------------------------ */
+
+/* The strip scrolls sideways rather than wrapping: a second row of tabs costs
+   the same vertical space the tabs were introduced to save, and the four names
+   do not fit across a phone. Same treatment as the export modal's tabs. */
+.pp-tabs {
+	display: flex;
+	gap: 4px;
+	margin: 12px 12px 0;
+	padding: 4px;
+	border-radius: 10px;
+	background: rgba(255, 255, 255, 0.05);
+	border: 1px solid var(--eise-panel-line);
+	overflow-x: auto;
+	/* Touch momentum without the scrollbar sitting on top of the labels. */
+	-webkit-overflow-scrolling: touch;
+	scrollbar-width: none;
+}
+.pp-tabs::-webkit-scrollbar {
+	display: none;
+}
+.pp-tab {
+	flex: 0 0 auto;
+	height: 34px;
+	padding: 0 14px;
+	border: none;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--eise-muted-2);
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color 0.15s, color 0.15s;
+}
+.pp-tab:hover:not(.active) {
+	background: rgba(255, 255, 255, 0.07);
+	color: var(--eise-bright);
+}
+.pp-tab.active {
+	background: rgba(255, 255, 255, 0.12);
+	color: var(--eise-bright);
+}
+
+/* Keep this breakpoint equal to CONTROLS_TABBED_QUERY in the script above and
+   to the one-column step in app.vue. */
+@media (max-width: 760px) {
+	/* The stack is what the page is about, so it comes first; the panel that
+	   used to sit between the top of the page and the image follows it. */
+	.pp-layout > .content {
+		order: -1;
+	}
+	/* Short enough that the tab strip and the controls under it are on screen
+	   with the image, which is the whole point of putting the image first. */
+	.pp-layout > .content :deep(.zoomable-canvas-wrapper) {
+		height: min(42vh, 360px);
+	}
+	/* app.vue caps the stacked panel at 420px so it does not read as a banner.
+	   A tab strip is a banner shape already, and a half-width one looks
+	   truncated. */
+	.pp-layout > .panel {
+		max-width: none;
+	}
+	/* Only one section is ever on screen, so the hairline that separates
+	   sections has nothing to separate: it would just underline the tabs. */
+	.controls.is-tabbed .panel-section + .panel-section {
+		border-top: none;
+	}
+	.controls.is-tabbed .panel-section {
+		padding: 16px 16px 20px;
+	}
 }
 
 /* Welcome screen. Same overlay and card as the help popup; it had none of its

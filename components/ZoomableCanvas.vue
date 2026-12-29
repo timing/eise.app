@@ -9,7 +9,11 @@
 		     two floating strips. The second row is absent entirely when nothing
 		     fills it, and then this reads exactly as the single bar it was. -->
 		<div class="canvas-topbar">
-			<div class="canvas-topbar-row">
+			<!-- Absent, rather than an empty strip, when nothing fills it: on a
+			     phone the post processor drops the filename and there is no set to
+			     step through, so this row would be 36px of padding above the
+			     image. -->
+			<div v-if="$slots.info || $slots.nav || $slots.toolbar" class="canvas-topbar-row">
 				<!-- What is on screen: filename + metadata. -->
 				<div class="canvas-topbar-info">
 					<slot name="info"></slot>
@@ -244,8 +248,8 @@ const adjustPositionForCrop = (sel) => {
 	};
 };
 
-// Expose centerCanvas so parent can call it after loading an image
-defineExpose({ centerCanvas, adjustPositionForCrop });
+// Exposed so the parent can frame the canvas after loading an image.
+defineExpose({ centerCanvas, fitToView, adjustPositionForCrop });
 
 </script>
 
@@ -280,6 +284,10 @@ defineExpose({ centerCanvas, adjustPositionForCrop });
 .canvas-topbar-actions {
 	border-top: 1px solid var(--eise-panel-line);
 	padding-left: 8px;
+}
+/* Nothing above it to separate from, once the row with the filename is gone. */
+.canvas-topbar-actions:first-child {
+	border-top: none;
 }
 /* Takes the slack so the zoom control and the actions stay right-aligned.
    Empty when nothing fills the slot, and then contributes no width. */
