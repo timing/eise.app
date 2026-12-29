@@ -77,6 +77,10 @@ function isOutdatedDesktopShell() {
  * (`is_electron`) and by the FFmpeg error copy, and a preview flag leaking
  * there would file phantom desktop sessions in the beacon. Preview is a view
  * concern only, which is what desktopView below is for.
+ *
+ * The same rule exists a second time as a pre-paint string in nuxt.config.ts
+ * (`desktopViewBootScript`), which sets html.is-electron so the header and
+ * footer can differ in CSS without a hydration reflow. Keep the two in step.
  */
 const PREVIEW_KEY = 'eise-desktop-preview';
 const desktopPreview = ref(false);

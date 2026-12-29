@@ -81,6 +81,47 @@ function prerenderedGalleryRoutes() {
 	}
 }
 
+// Marks the document as "running inside the desktop app" BEFORE first paint,
+// so every desktop-only difference in the UI can be a CSS rule instead of a
+// hydration-time v-if.
+//
+// That distinction is the whole point. The prerendered HTML is identical for
+// the website and the app: the shell self-updates from eise.app, so there is
+// no separate desktop bundle a build-time flag could live in. A v-if on
+// `desktopView` therefore ships the website's markup, paints it, and only
+// then removes it on hydration, which is one visible reflow per difference.
+// Tolerable for a link inside a closed dropdown, not for a header tab or a
+// whole footer. A class on <html> set before paint has no reflow at all, and
+// stays free however many rules hang off it.
+//
+// Safe to read window.electronAPI here: the Electron preload exposes it
+// synchronously before the first page script runs. public/beacon.js has
+// relied on exactly that since the desktop app shipped.
+//
+// The ?electron=1 branch mirrors readPreviewFlag() in
+// composables/useDesktopSettings.js, so the desktop UI can still be previewed
+// in an ordinary browser. Those two are one rule written twice, because this
+// copy has to be a string in <head> and that one has to be reactive. Change
+// both or neither.
+const desktopViewBootScript = `
+(function () {
+	try {
+		var electron = !!window.electronAPI;
+		var preview = false;
+		if (!electron) {
+			var param = new URLSearchParams(window.location.search).get('electron');
+			if (param === '1') { sessionStorage.setItem('eise-desktop-preview', '1'); preview = true; }
+			else if (param === '0') { sessionStorage.removeItem('eise-desktop-preview'); }
+			else { preview = sessionStorage.getItem('eise-desktop-preview') === '1'; }
+		}
+		if (electron || preview) document.documentElement.classList.add('is-electron');
+	} catch (e) {
+		// Private mode can throw on sessionStorage. Rendering as the website is
+		// the right thing to fall back to.
+	}
+})();
+`.trim();
+
 export default defineNuxtConfig({
 	devtools: { enabled: true },
 	hooks: {
@@ -110,6 +151,13 @@ export default defineNuxtConfig({
 				{ name: 'twitter:image', content: 'https://eise.app/screenshot-og.jpg' },
 			],
 			script: [
+				{
+					// Synchronous and first on purpose: it decides what the header
+					// and footer look like, so anything deferred would land after
+					// the paint it is meant to prevent.
+					innerHTML: desktopViewBootScript,
+					tagPriority: 'critical',
+				},
 				{
 					// Query-string bust so a new deploy = new URL. Cloudflare and
 					// browsers both key by query string, so returning visitors don't

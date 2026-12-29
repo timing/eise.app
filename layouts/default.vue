@@ -36,7 +36,14 @@
 					<NuxtLink to="/" class="eise-tab" data-label="Stack" :class="{ 'is-active': route.path === '/' }">Stack</NuxtLink>
 					<NuxtLink to="/post-processor/" :prefetch="false" class="eise-tab" data-label="Post Processor" :class="{ 'is-active': route.path.startsWith('/post-processor') }">Post Processor</NuxtLink>
 					<NuxtLink to="/gallery/" class="eise-tab hide-below-460" data-label="Gallery" :class="{ 'is-active': route.path.startsWith('/gallery') }">Gallery</NuxtLink>
-					<NuxtLink to="/download/" class="eise-tab hide-below-560" data-label="Download" :class="{ 'is-active': route.path.startsWith('/download') }">Download</NuxtLink>
+					<!-- One slot, two occupants. Download is meaningless to someone
+					     already inside the installed app, and Help is what they reach
+					     for instead, so the desktop app swaps one for the other. Both
+					     are in the markup and CSS picks: see the .is-electron rules
+					     and the boot script in nuxt.config.ts. Rendering the choice
+					     with v-if would paint the wrong tab first. -->
+					<NuxtLink to="/download/" class="eise-tab hide-below-560 web-only" data-label="Download" :class="{ 'is-active': route.path.startsWith('/download') }">Download</NuxtLink>
+					<NuxtLink to="/about/help/" class="eise-tab hide-below-560 electron-only" data-label="Help" :class="{ 'is-active': route.path.startsWith('/about/help') }">Help</NuxtLink>
 					<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="eise-cta hide-below-700">Buy me a coffee</a>
 
 					<div ref="hamburgerRef" class="hamburger-menu" :class="{ open: menuOpen }">
@@ -56,7 +63,10 @@
 						</button>
 						<div class="menu-dropdown">
 							<NuxtLink to="/gallery/" class="only-below-460" @click="menuOpen = false">Gallery</NuxtLink>
-							<NuxtLink to="/download/" class="only-below-560" @click="menuOpen = false">Download</NuxtLink>
+							<!-- No Help twin below this one: the menu already lists
+							     "Help & How it Works" at every width, so the desktop app
+							     would show it twice. -->
+							<NuxtLink to="/download/" class="only-below-560 web-only" @click="menuOpen = false">Download</NuxtLink>
 							<a href="https://buymeacoffee.com/timing" target="_blank" rel="noopener" class="only-below-700" @click="menuOpen = false">Buy me a coffee</a>
 							<div class="menu-divider only-below-700"></div>
 							<NuxtLink to="/about/" @click="menuOpen = false">About Eise.app</NuxtLink>
@@ -86,6 +96,10 @@
 
 		<footer class="site-footer" :class="{ 'site-footer--content': !showLogger }">
 			<div class="site-footer-inner">
+				<!-- Website navigation, all of it: the download page, the comparison
+				     pages, the landing pages. None of it is anything an installed app
+				     needs, so the desktop app hides the whole block and keeps only the
+				     line below, which says what this is and which release is running. -->
 				<div class="site-footer-cols">
 					<div class="site-footer-col">
 						<h4>App</h4>
@@ -473,6 +487,24 @@ watch(() => route.path, () => {
 	display: none !important;
 }
 
+/* ── website vs desktop app ─────────────────────────────────────────────────
+   html.is-electron is set before first paint by the boot script in
+   nuxt.config.ts, so these swap the UI with no reflow and no hydration
+   mismatch: the DOM is identical either way, only the CSS differs. Add
+   desktop-only differences here rather than as a v-if.
+
+   Both rules only ever HIDE, which is why neither has to name a display
+   value: the surviving element keeps whatever .eise-tab or .menu-dropdown a
+   already gives it. Writing it the other way round (hide by default, show
+   under .is-electron) would mean restating that value here and getting it
+   wrong the next time the tab's layout changes.
+
+   The website branch is the :not() one on purpose. If the boot script never
+   runs — JS off, or it threw — the class is absent and the page renders as
+   the website, which is the right way to fail. */
+html:not(.is-electron) .electron-only { display: none !important; }
+html.is-electron .web-only { display: none !important; }
+
 /* Drop the tagline before nav collapses (per design spec). */
 @media (max-width: 900px) {
 	.eise-tagline {
@@ -561,6 +593,16 @@ watch(() => route.path, () => {
 	text-decoration: none;
 }
 /* Colophon row: credit left, release stamp right. */
+/* Desktop app: no link columns, so the rule above them has nothing to divide
+   and the 40px that separated them is dead space. What is left is one line. */
+html.is-electron .site-footer-cols { display: none; }
+html.is-electron .site-footer-bottom {
+	margin-top: 0;
+	padding-top: 0;
+	border-top: 0;
+}
+html.is-electron .site-footer { padding: 24px 28px; }
+
 .site-footer-bottom {
 	display: flex;
 	align-items: baseline;
