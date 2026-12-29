@@ -952,6 +952,10 @@ function cleanupAnalyzeBuffers() {
     }
 }
 
+// The reduction factor the most recent analyzeBatch ran at. 1 means full
+// resolution; 2 means half in each axis, a quarter of the pixels.
+let lastAnalyzeFactor = 1;
+
 async function analyzeBatch(frames, width, height, bayerPattern, threshold, metadataOnly = false, grayOnly = false, lowResCropDetect = false) {
     if (!device || !queue) {
         throw new Error('WebGPU not initialized or device lost');
@@ -988,6 +992,11 @@ async function analyzeBatch(frames, width, height, bayerPattern, threshold, meta
     let factor = (analysisOnly && bigEnough)
         ? chooseAnalyzeFactor(width, height, bitDepth, analyzeBindingLimitBytes(), lowResCropDetect ? 2 : 1)
         : 1;
+    // Reported back with the results. Without it a log line can say what was
+    // REQUESTED (lowResCropDetect on or off) but never what happened: the
+    // device's own buffer limit can reduce further, or the size floor can mean
+    // no reduction at all, and both look identical from the outside.
+    lastAnalyzeFactor = factor;
 
     // Two different mechanisms, because they have to act at different points:
     //   Bayer  -> shrink the mosaic BEFORE upload. The RGBA downscale shader
@@ -2951,7 +2960,7 @@ self.addEventListener('message', async (e) => {
                     analyzeBatch(frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect)));
             // Transfer uint8Buffer or float32Buffer depending on mode (none in grayOnly mode)
             const transferables = results.map(r => r.uint8Buffer || r.float32Buffer).filter(b => b);
-            self.postMessage({ type: 'analyze-result', requestId, results }, transferables);
+            self.postMessage({ type: 'analyze-result', requestId, results, analyzeFactor: lastAnalyzeFactor }, transferables);
         } catch (err) {
             console.error(`[GPU] analyze-batch error:`, err);
             // analyze-error is already routed to reportError in the composable — don't

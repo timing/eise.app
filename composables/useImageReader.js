@@ -231,6 +231,12 @@ export function useImageReader() {
         return results;
     }
 
+    // What the worker actually analysed at, as opposed to what we asked for.
+    // Logged so a job in production can be read back: "low-res crop detect was
+    // on" and "the analysis ran at half size" are different claims, and only
+    // the second one is a fact about the run.
+    let lastAnalyzeFactor = 1;
+
     async function dispatchAnalyzeBatch(frames, width, height) {
         // Ride the shared setting from useProcessingState onto every message.
         // Worker only actually downsamples for 8-bit RGBA (which is all this
@@ -248,6 +254,7 @@ export function useImageReader() {
                 if (e.data.requestId !== requestId) return;
                 gpuWorker.removeEventListener('message', handler);
                 if (e.data.type === 'analyze-result') {
+                    if (e.data.analyzeFactor != null) lastAnalyzeFactor = e.data.analyzeFactor;
                     resolve(e.data.results);
                 } else if (e.data.type === 'analyze-error') {
                     reject(new Error(e.data.error));
@@ -697,7 +704,19 @@ export function useImageReader() {
             // frame allocation fails silently ("no valid frames").
             const frameBytes = firstWidth * firstHeight * 16; // Float32 RGBA = 16 bytes/pixel
             const targetBatchMemory = 512 * 1024 * 1024; // 512MB
-            const BATCH_SIZE = Math.max(1, Math.min(32, Math.floor(targetBatchMemory / frameBytes)));
+            // A batch of two on a phone means the frames are enormous: the 512MB
+            // budget only admits two at roughly 12MP, which is a phone-camera
+            // photo, and 390MB in flight before the accumulator exists is most
+            // of what a Safari tab gets. Job 01o1eas0 died exactly there.
+            //
+            // Only that case drops to one. Batches that are small because the
+            // IMAGES are small keep their size, so stacks that work today do
+            // not get a second round trip per frame for nothing.
+            const batchMemoryIsMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+            let BATCH_SIZE = Math.max(1, Math.min(32, Math.floor(targetBatchMemory / frameBytes)));
+            const batchHalvedForMobile = batchMemoryIsMobile && BATCH_SIZE === 2;
+            if (batchHalvedForMobile) BATCH_SIZE = 1;
+            addLog(`Crop detection: ${BATCH_SIZE} image${BATCH_SIZE === 1 ? '' : 's'} at a time (${Math.round(frameBytes / 1048576)}MB each${batchHalvedForMobile ? ', one at a time on mobile' : ''}), low-res crop detect ${getLowResCropDetect() ? 'on' : 'off'}`);
             let canCropCount = 0;
             const detectedCenters = [];
             const detectedSizes = [];
@@ -857,7 +876,13 @@ export function useImageReader() {
         // Floor is 1 (see note in crop-detection pass above).
         const analyzeFrameBytes = firstWidth * firstHeight * 16; // Float32 RGBA
         const analyzeTargetMemory = 512 * 1024 * 1024; // 512MB
-        const ANALYZE_BATCH_SIZE = Math.max(1, Math.min(32, Math.floor(analyzeTargetMemory / analyzeFrameBytes)));
+        // Same rule as the crop-detection pass above: a batch of two on a phone
+        // means roughly 12MP frames, and only that case drops to one.
+        const analyzeIsMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+        let ANALYZE_BATCH_SIZE = Math.max(1, Math.min(32, Math.floor(analyzeTargetMemory / analyzeFrameBytes)));
+        const analyzeHalvedForMobile = analyzeIsMobile && ANALYZE_BATCH_SIZE === 2;
+        if (analyzeHalvedForMobile) ANALYZE_BATCH_SIZE = 1;
+        addLog(`Analysis: ${ANALYZE_BATCH_SIZE} image${ANALYZE_BATCH_SIZE === 1 ? '' : 's'} at a time (${Math.round(analyzeFrameBytes / 1048576)}MB each${analyzeHalvedForMobile ? ', one at a time on mobile' : ''}), crop detection ran at 1/${lastAnalyzeFactor} scale`);
         const frameCenters = new Map(); // Store centers for frameReReader
         let completedFrames = 0;
 
