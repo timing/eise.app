@@ -167,6 +167,16 @@
 						Band {{ selectedBand }}, {{ BAND_SCALES[selectedBand] }} px. Detail smaller than the
 						floor is removed before the gain, so a band can be boosted without its grain.
 					</p>
+
+					<div class="slider-row band-denoise-row">
+						<label for="band-denoise">Denoise</label>
+						<input id="band-denoise" type="range" min="0" max="50" step="1" v-model="postNoiseReduction" @input="applyProcessing"/>
+						<span class="panel-value">{{ postNoiseReduction > 0 ? postNoiseReduction : 'Off' }}</span>
+					</div>
+					<p class="band-hint">
+						Softens the whole image at the end. Try the band floors first, they take the
+						grain out without touching the detail you kept.
+					</p>
 				</template>
 			</div>
 
@@ -2379,8 +2389,12 @@ const applyProcessingInternal = async() => {
 		workingData = applyColorAdjustments16(workingData, width, height, gain.value, contrast.value, gamma.value, saturation.value, vibrance.value, saturationRepeats.value);
 	}
 
-	// STEP 3: Noise reduction (only with wavelets) - WebGL2 Gaussian blur
-	if (!advancedSharpen.value && sharpeningMethod.value === 'wavelets' && postNoiseReduction.value >= 3) {
+	// STEP 3: Noise reduction - WebGL2 Gaussian blur. A finishing pass over the
+	// finished image, so band sharpening gets it too: the per-band floors clean
+	// one scale each and leave the residual, and a hard gain earns a half-pixel
+	// smooth after it. Unsharp mask and deconvolution still go without, their
+	// artefact is ringing and blurring it back only spreads the halo.
+	if ((advancedSharpen.value || sharpeningMethod.value === 'wavelets') && postNoiseReduction.value >= 3) {
 		const ksize = parseInt(postNoiseReduction.value, 10) | 1;
 		const blurResult = blurWithWebGL2(workingData, width, height, ksize);
 		if (blurResult) {
@@ -3928,7 +3942,10 @@ canvas {
    rather than floating between the two groups. */
 .band-lum { margin: 0 0 12px; }
 .band-head-row .band-head { margin: 0; }
-.band-floor-row { margin-top: 14px; }
+.band-floor-row,
+/* The finishing blur is not a band setting, so it gets the same gap that
+   separates the floor from the faders rather than sitting tight to its hint. */
+.band-denoise-row { margin-top: 14px; }
 .band-hint {
 	margin: 0;
 	font-size: 11.5px;
