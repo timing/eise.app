@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>File picker test</title>
+<style>
+	:root {
+		--gilt: #d9a94a; --ink: #14232a; --panel: #11323f;
+		--panel-border: rgba(255, 255, 255, 0.14); --panel-line: rgba(255, 255, 255, 0.08);
+		--body: #bdd2d8; --bright: #eef5f7; --label: #68808f; --link: #8fcfe0;
+		--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+	}
+	* { box-sizing: border-box; }
+	body {
+		margin: 0; padding: 20px 16px 60px;
+		background: var(--ink); color: var(--body);
+		font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+	}
+	h1 { font-size: 19px; color: var(--bright); margin: 0 0 4px; }
+	h2 { font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--label); margin: 28px 0 10px; }
+	p { margin: 0 0 14px; }
+	.hint { color: var(--label); font-size: 13.5px; }
+	.card {
+		background: var(--panel); border: 1px solid var(--panel-border);
+		border-radius: 10px; padding: 14px; margin-bottom: 12px;
+	}
+	.card h3 { margin: 0 0 2px; font-size: 15px; color: var(--bright); }
+	.accept { font-family: var(--mono); font-size: 12px; color: var(--link); word-break: break-all; margin-bottom: 10px; }
+	input[type=file] { width: 100%; color: var(--body); font-size: 14px; }
+	.result { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--panel-line); font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }
+	.verdict { display: inline-block; margin-top: 8px; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-family: inherit; }
+	.converted { background: rgba(217, 169, 74, 0.18); color: var(--gilt); }
+	.original { background: rgba(143, 207, 224, 0.15); color: var(--link); }
+	.slow { color: var(--gilt); }
+	pre#all { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; padding: 12px; font-size: 11.5px; overflow-x: auto; }
+	button { background: var(--gilt); color: var(--ink); border: 0; border-radius: 8px; padding: 9px 14px; font-size: 14px; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<h1>File picker test</h1>
+<p class="hint">
+	Pick the <strong>same video</strong> from the <strong>same place</strong> in all four boxes, and go
+	straight to it each time. The timer starts when you tap the box and stops when the file arrives, so
+	time spent browsing counts too.
+</p>
+
+<div id="inputs"></div>
+
+<h2>Everything so far</h2>
+<pre id="all">Nothing picked yet.</pre>
+<button id="copy">Copy results</button>
+
+<h2>Device</h2>
+<pre id="env"></pre>
+
+<script>
+	// What the app itself asks for today, then three narrower variants. The
+	// question is which of them still offers Photo Library on iOS, and which
+	// hand back the original file rather than a freshly written copy.
+	const VARIANTS = [
+		{ name: 'As the app asks today', accept: 'video/*,image/*,.ser,.dng,.cr2,.cr3,.nef,.arw,.orf,.rw2,.raf,.pef,.srw,.nrw,.sr2,.srf,.mrw,.rwl,.3fr,.iiq,.x3f' },
+		{ name: 'Any video', accept: 'video/*' },
+		{ name: 'Extensions only', accept: '.mp4,.mov' },
+		{ name: 'No accept at all', accept: null },
+	];
+
+	const results = [];
+	const box = document.getElementById('inputs');
+
+	VARIANTS.forEach((variant, i) => {
+		const card = document.createElement('div');
+		card.className = 'card';
+		const accept = variant.accept
+			? `<div class="accept">accept="${variant.accept.replace(/</g, '&lt;')}"</div>`
+			: '<div class="accept">no accept attribute</div>';
+		card.innerHTML = `<h3>${variant.name}</h3>${accept}`;
+
+		const input = document.createElement('input');
+		input.type = 'file';
+		if (variant.accept) input.accept = variant.accept;
+		card.appendChild(input);
+
+		const out = document.createElement('div');
+		out.className = 'result';
+		out.hidden = true;
+		card.appendChild(out);
+
+		// click fires when the picker is summoned, change when the file lands.
+		// On iOS the gap covers Photos exporting the asset, which is the whole
+		// point of this page.
+		let started = 0;
+		input.addEventListener('click', () => { started = Date.now(); });
+		input.addEventListener('change', () => {
+			const ms = started ? Date.now() - started : null;
+			const file = input.files && input.files[0];
+			if (!file) return;
+			const mb = (file.size / 1048576).toFixed(2);
+			// An iPhone records .MOV. Getting .mp4 back means something rewrote
+			// it on the way out of Photos.
+			const rewritten = /\.mp4$/i.test(file.name) && /^IMG_/i.test(file.name);
+			out.hidden = false;
+			out.innerHTML =
+				`name  ${file.name}\n` +
+				`type  ${file.type || '(none)'}\n` +
+				`size  ${file.size} bytes (${mb} MB)\n` +
+				`mtime ${new Date(file.lastModified).toISOString()}\n` +
+				`wait  <span class="${ms > 3000 ? 'slow' : ''}">${ms === null ? 'not measured' : ms + ' ms'}</span>` +
+				(rewritten
+					? '<br><span class="verdict converted">looks rewritten by Photos</span>'
+					: '<br><span class="verdict original">looks like the original file</span>');
+
+			results.push(`${variant.name}\n  accept: ${variant.accept || '(none)'}\n  ${file.name} | ${file.type || 'no type'} | ${file.size} bytes | ${ms} ms`);
+			document.getElementById('all').textContent = results.join('\n\n');
+		});
+
+		box.appendChild(card);
+	});
+
+	document.getElementById('copy').addEventListener('click', async () => {
+		const text = document.getElementById('env').textContent + '\n\n' + results.join('\n\n');
+		try {
+			await navigator.clipboard.writeText(text);
+			document.getElementById('copy').textContent = 'Copied';
+		} catch {
+			document.getElementById('copy').textContent = 'Select the text above instead';
+		}
+	});
+
+	document.getElementById('env').textContent =
+		`ua      ${navigator.userAgent}\n` +
+		`memory  ${typeof navigator.deviceMemory === 'number' ? navigator.deviceMemory + ' GB' : 'not reported'}\n` +
+		`cores   ${navigator.hardwareConcurrency || 'not reported'}\n` +
+		`screen  ${screen.width}x${screen.height} @${devicePixelRatio}x`;
+</script>
+</body>
+</html>
