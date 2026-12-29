@@ -4793,6 +4793,63 @@ canvas {
 	font-weight: 600;
 }
 
+/* Welcome screen. Same overlay and card as the help popup; it had none of its
+   own, so it used to render as loose text in the page flow under the panel. */
+.welcome-overlay {
+	position: fixed;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	/* See .export-popup-overlay: below the sticky header, not behind it. */
+	padding: calc(var(--eise-topbar-h, 60px) + 12px) 16px 52px;
+	box-sizing: border-box;
+	background: rgba(3, 16, 22, 0.6);
+	backdrop-filter: blur(3px);
+	z-index: 1000;
+}
+.welcome-popup {
+	width: 100%;
+	max-width: 520px;
+	max-height: 100%;
+	overflow-y: auto;
+	box-sizing: border-box;
+	background: var(--eise-panel);
+	border: 1px solid var(--eise-panel-border);
+	border-radius: 14px;
+	box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+	color: var(--eise-body);
+	padding-bottom: 20px;
+}
+.welcome-popup h3 {
+	margin: 0 0 6px;
+	font-size: 18px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--eise-bright);
+}
+.welcome-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 10px;
+	padding: 20px 24px 0;
+}
+.welcome-dont-show {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 16px 24px 0;
+	font-size: 13px;
+	color: var(--eise-muted-2);
+	cursor: pointer;
+}
+.welcome-dont-show input[type="checkbox"] {
+	width: 15px;
+	height: 15px;
+	accent-color: var(--eise-gilt);
+	cursor: pointer;
+}
+
 /* Feature list styling - muted descriptions with bold titles */
 .content ul li {
 	color: #9ab0c0;
