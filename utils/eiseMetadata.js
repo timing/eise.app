@@ -98,8 +98,18 @@ export function buildEiseMetadata({
 	inherited = null,
 	createdAt = null,
 } = {}) {
+	// `completed_at` is the only honest marker that a stack ran: recordStackOutcome
+	// writes it at the end of every stacking path, so a run that threw never gets
+	// one. A non-empty stackSettings proves nothing, because FileUploader records
+	// drizzle_requested/pixfrac_requested/lite_mode the moment a file is SELECTED
+	// (see the mergeStackSettings call there). Testing truthiness meant every
+	// image merely opened in Eise and re-exported was stamped "Stacked in Eise",
+	// and PIPELINE.IMPORTED was unreachable. That is how a user's own composite,
+	// assembled elsewhere and only opened here, reached the gallery claiming a
+	// stack it never had.
+	const stacked = !!(stackSettings && stackSettings.completed_at);
 	const pipeline = pipelineFrom({
-		stacked: !!stackSettings,
+		stacked,
 		postApplied: !!(postSettings && postSettings.applied),
 	});
 
@@ -121,7 +131,10 @@ export function buildEiseMetadata({
 	const history = buildHistory(inherited?.text);
 	if (history) text[KEYS.history] = history;
 
-	const stackJson = compactJson(stackSettings);
+	// Only describe a stack that happened. Without the guard an unstacked export
+	// carried the pre-stack intent fields as if they were results, which is what
+	// the gallery then stored and displayed.
+	const stackJson = stacked ? compactJson(stackSettings) : null;
 	if (stackJson) text[KEYS.stack] = stackJson;
 	const postJson = compactJson(postSettings);
 	if (postJson) text[KEYS.post] = postJson;
@@ -272,6 +285,16 @@ export function formatSettings(settings) {
 	const downgraded = settings.drizzle_requested && settings.drizzle_requested !== 'normal' && !drizzled;
 	if (!downgraded) hidden.add('drizzle_requested');
 	if (!downgraded || settings.drizzle_requested !== 'drizzle') hidden.add('pixfrac_requested');
+
+	// Same reasoning, same place it comes from: FileUploader records lite_mode
+	// when a job STARTS, alongside the requested pair, so it rides along even
+	// when no stack ever ran. "Lite mode: yes" is real provenance -- it says a
+	// phone made this and the frame budget was capped. "Lite mode: no" states
+	// that nothing unusual happened, which is not a setting worth a row. A
+	// manual gallery upload of an image that was never stacked carries only
+	// these three keys, and hiding the other two left "Lite mode: no" standing
+	// alone as the entire stacking-parameter list.
+	if (!settings.lite_mode) hidden.add('lite_mode');
 
 	// The panel keeps every sharpening method's sliders alive behind its tabs,
 	// and records that predate the recorder's own pruning carry all of them. A

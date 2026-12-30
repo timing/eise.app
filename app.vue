@@ -40,6 +40,7 @@ const {
 	markStackStep,
 	markStackStop,
 	mergeStackSettings,
+	clearStackSettings,
 } = useProcessingState();
 const { getLogTail } = useStackLogTelemetry();
 // Owns the one-shot terminal guard AND the stack_ping heartbeat, so a terminal
@@ -904,6 +905,23 @@ async function handlePostProcessing(data, float32Data = null, width = 0, height 
 	// HEIC flows, which emit this event with the file alone.
 	stackedFloat32Data.value = float32Data || null;
 	stackedImageDimensions.value = (width && height) ? { width, height } : null;
+
+	// ...and the stack SETTINGS have to go with them, for exactly the same
+	// reason. PostProcessor.vue's "Load another image" flow already calls
+	// clearStackSettings, and its comment says app.vue "clears both for the
+	// homepage flows". It did not: it cleared the float32 pair and left the
+	// settings standing.
+	//
+	// processFiles() records drizzle_requested / pixfrac_requested / lite_mode
+	// the moment a file is selected, before it knows whether the file will be
+	// stacked at all. A lone image, TIFF, HEIC or non-Bayer RAW goes straight
+	// to the post processor and never stacks, but kept those three fields, so
+	// the export stamped them as this image's provenance and the gallery stored
+	// and displayed them. The post processor has no lite mode; nothing here was
+	// stacked. Guarded on both, because this same handler is the route out of a
+	// real stack, which arrives with float32 data while a stack is in flight.
+	if (!float32Data && !stackInFlight) clearStackSettings();
+
 	isProcessing.value = false;
 	// Mirror handleStackedImageReady's terminal handling — but only when a
 	// stack was actually in flight. `postProcessing` is also emitted from
