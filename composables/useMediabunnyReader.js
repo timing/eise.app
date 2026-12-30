@@ -1405,9 +1405,12 @@ export function useMediabunnyReader() {
 							const worker = cpuWorkers[j % cpuWorkers.length];
 
 							// Detect object center within the (possibly ROI-cropped) buffer.
-							batchAttempts++;
+							// Same counters as the GPU branch above, and they must be:
+							// they drive the lost-track check that resets the ROI, and
+							// that decision has nothing to do with which analyzer ran.
+							trackAttempts++;
 							const boundsResult = await detectBoundsCpu(worker, frame.data, roiW, roiH, frame.index);
-							if (!boundsResult.bounds) { batchNoBounds++; skippedFrames++; continue; }
+							if (!boundsResult.bounds) { trackNoBounds++; skippedFrames++; continue; }
 
 							// ROI-local center and full-frame center.
 							const localCx = boundsResult.bounds.centroidX;
