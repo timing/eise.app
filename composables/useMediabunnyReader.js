@@ -1642,26 +1642,17 @@ export function useMediabunnyReader() {
 			const PASS2_MAX_PENDING = isMobile
 				? Math.max(2, Math.min(BATCH_SIZE, Math.floor(PASS2_PENDING_BUDGET_BYTES / pendingFrameBytes)))
 				: Infinity;
-			// Frames that have been DECODED but not yet copied are a second,
-			// separate allocation, and until now only the first one was bounded.
-			// `decodeQueueSize > 3` limits encoded packets waiting to decode; the
-			// output callback then starts an async videoFrameToRgba per frame and
-			// nothing capped how many of those could be in flight at once, each
-			// holding a VideoFrame open AND an RGBA buffer. Pass 1 has bounded
-			// both since the surface-pool work, and its own comment says "same
-			// shape as Pass 2's decodeQueueSize spin" - the reasoning was taken
-			// from here and never brought back.
-			//
-			// Sized from the same budget as the batch above, which has room now:
-			// that budget was set when every batch was structured-cloned to the
-			// worker and "whatever we hold is briefly doubled". Frames are handed
-			// over rather than copied since 75e753d, so the doubling is gone.
-			// Bounded on desktop too, exactly as Pass 1 is: an unbounded in-flight
-			// set is not a mobile problem, it is just less visible on a big heap.
-			const PASS2_MAX_INFLIGHT_COPIES = Math.max(2, Math.min(16,
-				Math.floor(PASS2_PENDING_BUDGET_BYTES / pendingFrameBytes)));
+			// No separate bound on in-flight RGBA copies, and none is reachable:
+			// each iteration of the packet loop checks backpressure and then
+			// decodes exactly ONE chunk, so with decodeQueueSize held at 3 there
+			// can never be more than ~4 conversions outstanding at the check. The
+			// flush path does burst many decodes at once, but it is immediately
+			// followed by `await Promise.all(pendingConversions)`. Measured at
+			// zero outstanding in every run, including under 20x CPU throttling.
+			// A cap was added and removed again on 2026-12-30; see
+			// notes/ios-memory-ceiling.md before adding another.
 			if (isMobile) {
-				addLog(`Pass 2 holds at most ${PASS2_MAX_PENDING} frames before analyzing (${(pendingFrameBytes / 1048576).toFixed(1)}MB each), ${PASS2_MAX_INFLIGHT_COPIES} copies in flight.`);
+				addLog(`Pass 2 holds at most ${PASS2_MAX_PENDING} frames before analyzing (${(pendingFrameBytes / 1048576).toFixed(1)}MB each).`);
 			}
 
 			for await (const packet of sink2.packets(firstKeyPacket2, undefined, { verifyKeyPackets: true })) {
@@ -1701,9 +1692,8 @@ export function useMediabunnyReader() {
 					packetsSinceFlush = 0;
 				}
 
-				// Backpressure: wait if either queue is too deep. The conversion
-				// set is the one that was missing; see PASS2_MAX_INFLIGHT_COPIES.
-				while ((decoder2.decodeQueueSize > 3 || pendingConversions.size > PASS2_MAX_INFLIGHT_COPIES) && !decoderError) {
+				// Backpressure: wait for decoder to catch up if queue is too deep
+				while (decoder2.decodeQueueSize > 3 && !decoderError) {
 					setPass2QueueSize(decoder2.decodeQueueSize);
 					// Stall watchdog: if the decoder has emitted at least one
 					// frame but hasn't produced any in PASS2_STALL_TIMEOUT_MS,
