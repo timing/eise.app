@@ -15,7 +15,7 @@
 			</p>
 
 			<h2>Stacking Software Comparison</h2>
-			<p>This table compares software that runs the whole pipeline: reading video files, ranking frames by sharpness, aligning them, and combining them into a single image.</p>
+			<p>This table compares software that runs (part of the) stacking pipeline: reading video files, ranking frames by sharpness, centering and aligning them, and combining them into a single image. PIPP is an outlier here because it doesn't stack, but it still does pre-processing.</p>
 			<div class="table-wrapper">
 				<table class="comparison-table">
 					<thead>
@@ -214,7 +214,7 @@
 			</div>
 
 			<h3>Post-Processing Software Comparison</h3>
-			<p>After stacking, post-processing brings out detail. These tools handle wavelet sharpening, deconvolution, color correction, and in some cases derotation.</p>
+			<p>After stacking, post-processing is applied to fix colors and to sharpen your image. The tools below support wavelet sharpening, deconvolution, color correction, and in some cases derotation.</p>
 			<div class="table-wrapper">
 				<table class="comparison-table">
 					<thead>
