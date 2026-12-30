@@ -1305,7 +1305,10 @@ export function useAviReader() {
 
             if (batch.length === 0) continue;
 
-            const results = await analyzeRgbaBatchGpu(batch, width, height);
+            // keepFrames: the loop below reads batch[j].data back to keep the
+            // sharpest sample for the preview. Everything else hands its frames
+            // to the worker; see framesTransferList in useWebGpuAnalyzeWorker.js.
+            const results = await analyzeRgbaBatchGpu(batch, width, height, { keepFrames: true });
 
             for (let j = 0; j < results.length; j++) {
                 const result = results[j];

@@ -846,6 +846,30 @@ export function useMediabunnyReader() {
 			// sampleResults declared at outer scope so the crop-detection preview
 			// block below can read it after the MIN_SIZE_FOR_CROP branch closes.
 			let sampleResults = null;
+			// Small copies of the Pass 1 samples, kept so the preview below
+			// survives handing the full frames to the GPU worker. ~0.5MB each
+			// against 33MB for a 4K frame, and the preview is replaced by Pass
+			// 2's real ranking seconds later anyway. Only the GPU branch fills
+			// this; the CPU branch already copies before it posts, so its
+			// samples are still intact and it keeps using them.
+			const sampleThumbs = [];
+			// Nearest-neighbour downscale by an integer step. No canvas, no
+			// allocation beyond the thumbnail itself.
+			function thumbRgba(rgba, w, h, maxDim = 400) {
+				const step = Math.max(1, Math.ceil(Math.max(w, h) / maxDim));
+				const tw = Math.max(1, Math.floor(w / step));
+				const th = Math.max(1, Math.floor(h / step));
+				const out = new Uint8ClampedArray(tw * th * 4);
+				for (let y = 0; y < th; y++) {
+					const srcRow = y * step * w;
+					for (let x = 0; x < tw; x++) {
+						const si = (srcRow + x * step) * 4;
+						const di = (y * tw + x) * 4;
+						out[di] = rgba[si]; out[di + 1] = rgba[si + 1]; out[di + 2] = rgba[si + 2]; out[di + 3] = 255;
+					}
+				}
+				return { data: out, width: tw, height: th, step };
+			}
 			const MIN_SIZE_FOR_CROP = 300;
 			if (actualWidth >= MIN_SIZE_FOR_CROP && actualHeight >= MIN_SIZE_FOR_CROP && reservoir.length > 0) {
 				if (useGPU) {
@@ -866,6 +890,12 @@ export function useMediabunnyReader() {
 						sampleResults = [];
 						for (let start = 0; start < reservoir.length; start += maxBatch) {
 							const chunk = reservoir.slice(start, start + maxBatch);
+							// Thumbnail BEFORE the dispatch: analyzeRgbaBatchGpu hands
+							// the buffers to the worker, which detaches them here. That
+							// is the point — the reservoir drains chunk by chunk instead
+							// of staying alive until line ~1090, so peak memory is one
+							// chunk rather than every sample at full resolution.
+							for (const f of chunk) sampleThumbs.push(thumbRgba(f.data, actualWidth, actualHeight));
 							const chunkResults = await analyzeRgbaBatchGpu(chunk, actualWidth, actualHeight);
 							sampleResults.push(...chunkResults);
 						}
@@ -1029,17 +1059,22 @@ export function useMediabunnyReader() {
 				if (bestIdx >= 0) {
 					const sample = reservoir[bestIdx];
 					const b = sampleResults[bestIdx].bounds;
+					// GPU path: the full frames went to the worker, so preview from
+					// the thumbnail taken on the way out. CPU path: no thumbnails
+					// were taken and the samples are still here, so use them.
+					const thumb = sampleThumbs[bestIdx];
+					const src = thumb ? thumb : { data: sample.data, width: actualWidth, height: actualHeight, step: 1 };
 					// If we know a crop region, deliver a cropped preview centered
 					// on the detected planet; otherwise show the full sample.
 					let previewBuffer, previewW, previewH;
 					if (cropRegion) {
-						previewW = previewH = cropRegion.size;
-						previewBuffer = cropRgba(sample.data, actualWidth, actualHeight,
-							cropRegion.size, b.centroidX, b.centroidY);
+						previewW = previewH = Math.max(2, Math.round(cropRegion.size / src.step));
+						previewBuffer = cropRgba(src.data, src.width, src.height,
+							previewW, b.centroidX / src.step, b.centroidY / src.step);
 					} else {
-						previewW = actualWidth;
-						previewH = actualHeight;
-						previewBuffer = sample.data.buffer.slice(0);
+						previewW = src.width;
+						previewH = src.height;
+						previewBuffer = src.data.buffer.slice(0);
 					}
 					maybePublishBestFrame({
 						index: sample.index,
@@ -1053,8 +1088,10 @@ export function useMediabunnyReader() {
 				}
 			}
 
-			// Free sample RGBA — no longer needed
+			// Free sample RGBA — no longer needed. On the GPU path most of these
+			// are already detached, handed to the worker chunk by chunk above.
 			reservoir.length = 0;
+			sampleThumbs.length = 0;
 
 			// ══════════════════════════════════════════════════════════════
 			// PASS 2 — Streaming batch analysis

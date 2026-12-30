@@ -216,16 +216,35 @@ export function useImageReader() {
     // no single dispatch exceeds the device's maxBufferSize. Sentry EISE-MT
     // fired 18× overnight when 36MP smartphone photos with batchSize=4
     // demanded a 4GB moments buffer on a 2GB device.
-    async function analyzeRgbaBatchGpu(frames, width, height) {
+    /**
+     * Buffers to hand over to the worker, deduplicated. Same reasoning as the
+     * copy in useWebGpuAnalyzeWorker.js, which this reader deliberately does
+     * not share: postMessage without a transfer list clones every byte, so the
+     * tab holds the batch twice for the length of the dispatch. Handing over
+     * moves ownership and leaves no copy.
+     *
+     * The transfer DETACHES `frames[i].data`. Callers that read frame data back
+     * afterwards pass keepFrames: true and say why.
+     */
+    function framesTransferList(frames) {
+        const buffers = new Set();
+        for (const f of frames) {
+            const buf = f?.data instanceof ArrayBuffer ? f.data : f?.data?.buffer;
+            if (buf instanceof ArrayBuffer && buf.byteLength > 0) buffers.add(buf);
+        }
+        return [...buffers];
+    }
+
+    async function analyzeRgbaBatchGpu(frames, width, height, { keepFrames = false } = {}) {
         const maxBatch = await getMaxBatchCached(width, height, 8);
         if (frames.length <= maxBatch) {
-            return dispatchAnalyzeBatch(frames, width, height);
+            return dispatchAnalyzeBatch(frames, width, height, keepFrames);
         }
         addLog(`GPU analyze chunked: ${frames.length} frames / ${maxBatch} per batch (${width}x${height})`);
         const results = [];
         for (let start = 0; start < frames.length; start += maxBatch) {
             const chunk = frames.slice(start, start + maxBatch);
-            const chunkResults = await dispatchAnalyzeBatch(chunk, width, height);
+            const chunkResults = await dispatchAnalyzeBatch(chunk, width, height, keepFrames);
             results.push(...chunkResults);
         }
         return results;
@@ -237,7 +256,7 @@ export function useImageReader() {
     // the second one is a fact about the run.
     let lastAnalyzeFactor = 1;
 
-    async function dispatchAnalyzeBatch(frames, width, height) {
+    async function dispatchAnalyzeBatch(frames, width, height, keepFrames = false) {
         // Ride the shared setting from useProcessingState onto every message.
         // Worker only actually downsamples for 8-bit RGBA (which is all this
         // reader ever sends), so gating the flag here on getLowResCropDetect()
@@ -270,12 +289,12 @@ export function useImageReader() {
                 threshold: 0.1,
                 requestId,
                 lowResCropDetect
-            });
+            }, keepFrames ? [] : framesTransferList(frames));
         });
     }
 
     // GPU crop and analyze for RGBA images
-    async function cropAndAnalyzeRgbaGpu(frames, srcWidth, srcHeight, cropSize, centers, metadataOnly = false) {
+    async function cropAndAnalyzeRgbaGpu(frames, srcWidth, srcHeight, cropSize, centers, metadataOnly = false, { keepFrames = false } = {}) {
         return new Promise((resolve, reject) => {
             const requestId = Date.now() + Math.random();
             const handler = (e) => {
@@ -305,7 +324,7 @@ export function useImageReader() {
                 threshold: 0.1,
                 requestId,
                 metadataOnly
-            });
+            }, keepFrames ? [] : framesTransferList(frames));
         });
     }
 
@@ -740,7 +759,8 @@ export function useImageReader() {
                 }
 
                 if (batchFrames.length > 0) {
-                    const results = await analyzeRgbaBatchGpu(batchFrames, firstWidth, firstHeight);
+                    // keepFrames: bestSample below copies batchFrames[j].data.
+                    const results = await analyzeRgbaBatchGpu(batchFrames, firstWidth, firstHeight, { keepFrames: true });
 
                     for (let j = 0; j < results.length; j++) {
                         const result = results[j];
@@ -915,7 +935,9 @@ export function useImageReader() {
             try {
                 if (cropRegion) {
                     // First get bounds to find centers
-                    const boundsResults = await analyzeRgbaBatchGpu(batchFrames, firstWidth, firstHeight);
+                    // keepFrames: framesToCrop below is built from batchFrames and
+                    // passed on to cropAndAnalyzeRgbaGpu, which does hand them over.
+                    const boundsResults = await analyzeRgbaBatchGpu(batchFrames, firstWidth, firstHeight, { keepFrames: true });
 
                     // Filter and prepare for crop
                     const framesToCrop = [];

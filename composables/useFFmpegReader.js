@@ -414,7 +414,8 @@ export function useFFmpegReader() {
             if (batch.length === 0) continue;
 
             // GPU batch analysis
-            const results = await analyzeRgbaBatchGpu(batch, header.width, header.height);
+            // keepFrames: bestSample below copies batch[j].data after the call.
+            const results = await analyzeRgbaBatchGpu(batch, header.width, header.height, { keepFrames: true });
 
             for (let j = 0; j < results.length; j++) {
                 const result = results[j];
@@ -1337,7 +1338,9 @@ export function useFFmpegReader() {
             let canCropCount = 0;
             let sampled = 0;
 
-            const firstResult = (await analyzeRgbaBatchGpu([{ data: firstRgba.data, index: 0 }], width, height))[0];
+            // keepFrames: firstRgba.data is re-used as frame 0 of the stacking
+            // batch further down, so it must survive this dispatch.
+            const firstResult = (await analyzeRgbaBatchGpu([{ data: firstRgba.data, index: 0 }], width, height, { keepFrames: true }))[0];
             sampled++;
             if (firstResult.bounds) {
                 canCropCount++;
