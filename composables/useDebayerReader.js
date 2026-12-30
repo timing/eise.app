@@ -308,6 +308,26 @@ export function useDebayerReader() {
 
         gpuWorker = new Worker(workerUrl('/webgpu_analyze_worker.js'), { type: 'module' });
 
+        // The GPU worker already posts device-lost-recovering / device-recovered,
+        // and useWebGpuAnalyzeWorker.js has listened for them since the step was
+        // added. This reader did not, so a device loss on SER, raw AVI and camera RAW produced the
+        // terminal failure and no step at all: on the beacon it was
+        // indistinguishable from a tab that simply died, which on mobile is the
+        // other main way a job ends. Attached here, right after construction, so
+        // it is live before any dispatch. addEventListener does not disturb the
+        // `onmessage` handler the init handshake installs.
+        gpuWorker.addEventListener('message', (e) => {
+            if (!e.data) return;
+            if (e.data.type === 'device-lost-recovering') {
+                addLog(`GPU device lost, auto-recovery starting: ${e.data.message || ''}`);
+                emit('stack-step', 'gpu_device_lost');
+            } else if (e.data.type === 'device-recovered') {
+                addLog('GPU device recovered');
+                emit('stack-step', 'gpu_device_recovered');
+            }
+        });
+
+
         return new Promise((resolve) => {
             const timeout = setTimeout(() => {
                 gpuInitFailReason = 'Worker initialization timed out after 10s';

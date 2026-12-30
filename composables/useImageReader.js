@@ -78,6 +78,26 @@ export function useImageReader() {
 
         gpuWorker = new Worker(workerUrl('/webgpu_analyze_worker.js'), { type: 'module' });
 
+        // The GPU worker already posts device-lost-recovering / device-recovered,
+        // and useWebGpuAnalyzeWorker.js has listened for them since the step was
+        // added. This reader did not, so a device loss on image sequences produced the
+        // terminal failure and no step at all: on the beacon it was
+        // indistinguishable from a tab that simply died, which on mobile is the
+        // other main way a job ends. Attached here, right after construction, so
+        // it is live before any dispatch. addEventListener does not disturb the
+        // `onmessage` handler the init handshake installs.
+        gpuWorker.addEventListener('message', (e) => {
+            if (!e.data) return;
+            if (e.data.type === 'device-lost-recovering') {
+                addLog(`GPU device lost, auto-recovery starting: ${e.data.message || ''}`);
+                emit('stack-step', 'gpu_device_lost');
+            } else if (e.data.type === 'device-recovered') {
+                addLog('GPU device recovered');
+                emit('stack-step', 'gpu_device_recovered');
+            }
+        });
+
+
         try {
             await new Promise((resolve, reject) => {
                 const timeout = setTimeout(() => reject(new Error('GPU worker timeout')), 30000);
@@ -288,6 +308,27 @@ export function useImageReader() {
                 bayerPattern: -1, // RGBA input, no demosaic
                 threshold: 0.1,
                 requestId,
+                // Declares that this dispatch wants MEASUREMENTS, nothing else.
+                // Two things follow from it. The worker skips the pixel
+                // readback, and - the reason this is here - it is what makes
+                // the dispatch eligible for the analysis downscale at all:
+                // `analysisOnly = grayOnly || metadataOnly` gates
+                // chooseAnalyzeFactor, and this reader sent neither, so
+                // lowResCropDetect was inert on the image path and a 12MP photo
+                // ran crop detection at full resolution on a phone with the
+                // setting on.
+                //
+                // Safe because bounds, centroid and width/height all come back
+                // in SOURCE coordinates whatever factor the worker picks, and
+                // both callers in this file use only those plus sharpness and
+                // circularity. Neither reads a pixel buffer off this result:
+                // the sampling pass keeps its own best sample from the input
+                // frames, and the no-crop pass stores no buffer at all.
+                // Stacking re-reads the originals through frameReReader.
+                //
+                // If a future caller here needs pixels back, give this function
+                // a parameter rather than flipping the flag.
+                metadataOnly: true,
                 lowResCropDetect
             }, keepFrames ? [] : framesTransferList(frames));
         });
