@@ -30,23 +30,37 @@
 				<ol class="steps">
 					<li>
 						<h4>1. Capture your video</h4>
-						<p>Use your telescope and camera to record a video of a planet, the Moon, or Sun. SER format is recommended, but other video formats also work. If you have a Seestar, dropping the <NuxtLink to="/seestar-planetary-stacking"> Seestar MP4 in Eise</NuxtLink> also works.</p>
+						<p>Use your telescope and camera to record a video of a planet, the Moon, or the Sun. The professional nerds store videos as SER or raw AVI's so that's recommended for Eise too, but other video formats also work. If you have a Seestar, dropping the <NuxtLink to="/seestar-planetary-stacking"> Seestar MP4 in Eise</NuxtLink> also works.</p>
 					</li>
 					<li>
 						<h4>2. Drop the file on the Eise.app homepage</h4>
-						<p>Drag and drop your file onto the Stack page. Multiple SER files can be combined into one stack, or a batch can be created for animations. Click "Stack" to run the pipeline.</p>
+						<p>Drag and drop your video file in the drop zone. If you select multiple SER files, they can be combined into one stack, or you can turn the different stacks in a <NuxtLink to="/about/help/#batch">rotation timelapse video</NuxtLink>. Click "Stack" to run the pipeline.</p>
+						<figure class="help-figure">
+							<img src="/stack-drop-zone.png" width="373" height="237" />
+						</figure>
 					</li>
 					<li>
 						<h4>3. Wait for analysis</h4>
 						<p>Eise.app analyzes each frame for sharpness and automatically crops and centers your target.</p>
+						<figure class="help-figure">
+							<img src="/analyze-phase.png" width="365" height="" />
+						</figure>
 					</li>
 					<li>
 						<h4>4. Select quality threshold (optional)</h4>
-						<p>Choose a frame selection mode: manually set a threshold, pick a percentage, or use continuous stacking to try multiple percentages automatically.</p>
+						<p>Per default Eise just stacks 30% of the best frames, but you can also configure this percentage. Next there is also a screen where you can browse through all frames and decide on a percentage there. And also give Continuous stacking a try. It stacks everything in batches of 5%, 10%, up to 90%. Then in the post processor you can pick the best version.</p>
+						<figure class="help-figure">
+							<img src="/frame-selection.png" width="373" height="185" />
+						</figure>
 					</li>
 					<li>
 						<h4>5. Post Processing</h4>
 						<p>After the stacking, the post processor will open. Here you can do wavelet sharpening, color correction and more. If you chose "continuous stacking", this is also where you can find all different stacks, with the same post processing applied.</p>
+
+						<figure class="help-figure">
+							<img src="/multilayer-wavelets.png" width="333" height="" />
+						</figure>
+
 					</li>
 				</ol>
 			</section>
@@ -88,21 +102,21 @@
 				<p>After analysis, Eise.app needs to decide which frames to stack.</p>
 				<div class="plain-list">
 					<div>
-						<h4>Manual</h4>
+						<h4>Manual Selection</h4>
 						<p>You see a quality histogram and drag a slider to set the threshold. Best for fine-tuning.</p>
 					</div>
 					<div>
-						<h4>Percentage</h4>
+						<h4>Fixed Percentage</h4>
 						<p>Automatically stacks the best N% of frames. Quick and simple.</p>
 					</div>
 					<div>
-						<h4>Continuous</h4>
+						<h4>Continuous stacking</h4>
 						<p>Stacks the same file multiple times using increasing percentages (5%, 10%, 15%, ... up to 90%). Compare results and find the sweet spot between detail and noise without trial and error.</p>
 					</div>
 				</div>
 
 				<figure class="help-figure">
-					<img src="/eise-continuous-stacking.webp" alt="Eise.app continuous stacking output: the same planetary video stacked at multiple frame percentages, shown together for comparison" loading="lazy" />
+					<img src="/continuous-stacking.png" width="585" alt="Eise.app continuous stacking output: the same planetary video stacked at multiple frame percentages, shown together for comparison" loading="lazy" />
 					<figcaption>Continuous stacking: one video, stacked at 5%, 10%, up through 90%. Compare all versions side-by-side and pick the one where detail wins over noise, without re-running the pipeline for each try.</figcaption>
 				</figure>
 			</section>
@@ -135,44 +149,39 @@
 				<p>A fresh stack looks flat and dark. This is normal, the detail is in there. You can also open the <NuxtLink to="/post-processor/" :prefetch="false">post-processor</NuxtLink> on its own and drop in a PNG or TIFF, without stacking. This is the order I use:</p>
 				<ol class="steps">
 					<li>
-						<h4>1. Auto levels first</h4>
+						<h4>Auto levels first</h4>
 						<p>"Auto levels (stretch)" spreads the histogram over the full range. Every slider after it works better on a stretched image. If it gets too bright, lower the percentage next to the checkbox.</p>
 					</li>
 					<li>
-						<h4>2. Sharpen slowly</h4>
-						<p>In Wavelets, keep Radius low (0.3 to 1 for a planet) and raise Amount from zero. When the dark sky around the planet gets grainy, you went too far.</p>
-						<p>Deconv is a third option next to Wavelets and Unsharp Mask, not an extra pass on top of them. Rather than boosting edges, it works backwards from the blur the air and the optics added. Set PSF size to roughly the blur you can see, 1 to 3 for most planetary stacks, and start at 10 iterations. Raising iterations keeps sharpening, but the noise and the bright rim around the limb grow with it. It needs WebGPU, so the tab is hidden if your browser has none.</p>
+						<h4>Multiple sharpening options</h4>
+						<p>Eise has multiple sharpening options. There is a single Wavelet option, Unsharp Mask or Deconolution. You can also open Advanced multi-layer wavelets. This allows for 5 layers of wavelets, and noise reduction.</p>	
 					</li>
 					<li>
-						<h4>3. Denoise against Amount</h4>
-						<p>Denoise sits right under Amount. Raise them together if you want more sharpening than the noise allows.</p>
+						<h4>Try "Luminance only".</h4>
+						<p>Luminance only sharpens brightness and leaves color alone, so you get less color speckle. It does wash the colors out a bit, so add some saturation back.</p>
 					</li>
 					<li>
-						<h4>4. Keep "Luminance only" on</h4>
-						<p>It sharpens brightness and leaves color alone, so you get less color speckle. It does wash the colors out a bit, so add some saturation back. Deconv does not have this checkbox: it solves red, green and blue separately, which is the point of it.</p>
-					</li>
-					<li>
-						<h4>5. Red and blue edges mean RGB alignment</h4>
+						<h4>Apply RGB alignment if you see red and blue edges</h4>
 						<p>A red edge on one side of the planet and a blue edge on the other is atmospheric dispersion. It gets worse the lower the planet was in the sky. Turn on "Auto RGB alignment", or use the manual link next to it.</p>
 					</li>
 					<li>
-						<h4>6. Build up saturation in passes</h4>
+						<h4>Build up saturation in passes</h4>
 						<p>One big saturation push clips the brightest zones. Set a modest Saturation and raise "Saturation repeats" to apply it a few times. Vibrance is gentler if only the washed-out areas need help.</p>
 					</li>
 					<li>
-						<h4>7. Gamma lifts the dark parts</h4>
+						<h4>Gamma lifts the dark parts</h4>
 						<p>Gamma brings out faint detail near the limb while the bright middle stays intact. Gain scales the whole image, so use it when everything is too dim or too bright.</p>
 					</li>
 					<li>
-						<h4>8. Crop and mask the edges last</h4>
+						<h4>Crop and mask the edges last</h4>
 						<p>The outer pixels collect alignment artefacts, and sharpening makes them visible. "Select crop area" trims them. "Add edge mask" softens the border, handy for a full-disk shot.</p>
 					</li>
 					<li>
-						<h4>9. Rotate in Eise</h4>
+						<h4>Rotate in Eise</h4>
 						<p>Use the Rotation slider to turn the planet north-up. Do it here before you export, that keeps the quality.</p>
 					</li>
 					<li>
-						<h4>10. Pick the right export</h4>
+						<h4>Pick the right export</h4>
 						<p>16-bit PNG keeps your adjustments at full precision, 8-bit PNG is for sharing. "PNG 16-bit unprocessed" is the plain stack, for post processing in other software or later. "Optimize size for sharpness" suggests an output size based on the limb width.</p>
 					</li>
 				</ol>
@@ -181,7 +190,7 @@
 			<section id="requirements" class="page-section">
 				<p class="eyebrow">Compatibility</p>
 				<h3>Technology</h3>
-				<p>Eise.app is built with Nuxt/Vue, OpenCV.js (WebAssembly), Web Workers for parallel processing, and FFmpeg.js for video decoding. All processing happens in your browser - works on any operating system without installation.</p>
+				<p>Eise.app is built with Nuxt/Vue, WebGPU, WebWorkers and other modern webtechnologies. For video processing customer software is written, but also mediabunny is used for native decoding, and if all does not work, Eise falls back to ffmpeg. All processing happens in your browser - works on any operating system without installation. For some file types, the GPU could fallback to CPU mode. This is slower, but works, and gives good demo still.</p>
 
 				<h4>Browser Requirements</h4>
 				<p>Eise.app uses WebGPU for fast GPU-accelerated stacking and image processing. Here are the minimum browser versions:</p>
@@ -208,7 +217,7 @@
 						</div>
 					</div>
 				</ClientOnly>
-				<p>No WebGPU in your browser? The <NuxtLink to="/download/">desktop app</NuxtLink> uses WebGPU too, but it ships with it already set up.</p>
+				<p>Is WebGPU not working your browser? The <NuxtLink to="/download/">desktop app</NuxtLink> uses WebGPU too, and it ships with it already configured in the best way possible.</p>
 			</section>
 
 			<section id="troubleshooting" class="page-section">
