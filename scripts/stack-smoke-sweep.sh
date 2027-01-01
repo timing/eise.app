@@ -21,6 +21,19 @@ WORK="${EISE_SMOKE_WORK:-${TMPDIR:-/tmp}/eise-smoke-clips}"
 FILTER="${1:-}"
 mkdir -p "$WORK"
 
+# Where per-case metrics JSON and full logs land. Outside the repo by default.
+METRICS="${EISE_SMOKE_METRICS:-$WORK/metrics}"
+LOGS="${EISE_SMOKE_LOGS:-$WORK/logs}"
+PREVIOUS="$(dirname "$METRICS")/previous"
+# Keep one previous run so the timing table can show a delta. Only rotate on a
+# FULL sweep: a filtered run covers a few cases and would otherwise throw away
+# the baseline for all the others.
+if [ -z "$FILTER" ] && [ -d "$METRICS" ]; then
+    rm -rf "$PREVIOUS"; mv "$METRICS" "$PREVIOUS"
+fi
+mkdir -p "$METRICS" "$LOGS"
+export EISE_SMOKE_METRICS="$METRICS"
+
 RAW_AVI="$SRC/Moon-MONO-Y800-IR-0010 14-04-05 22-12-53.avi"   # Y800, raw Bayer lane
 DIB_AVI="$SRC/2026-04-24-215942-Moon-Bin1 LPRO -9.7C.avi"      # DIB 8-bit, raw Bayer lane
 MJPEG_AVI="$SRC/mjpeg-out_150.avi"                             # MJPEG, useAviReader
@@ -189,13 +202,52 @@ for case in "${CASES[@]}"; do
     fi
 
     echo "── $name"
-    if node scripts/stack-smoke.mjs "${files[@]}" --expect "$expect" $extra 2>&1 | tail -3; then
+    # Full output to a per-case log rather than `| tail -3`. That pipe hid the
+    # reason a case failed — a sweep would report "failed 1" with no way to see
+    # which one without re-running the whole thing — and it would now also eat
+    # the metrics block.
+    mkdir -p "$LOGS"
+    if node scripts/stack-smoke.mjs "${files[@]}" --expect "$expect" --label "$name" $extra > "$LOGS/$name.log" 2>&1; then
         pass=$((pass + 1))
     else
         fail=$((fail + 1))
+        echo "  FAILED — full log: $LOGS/$name.log"
     fi
+    grep -E "^outcome:|^expected:|^  total |^  slowest |^  gpu analyze " "$LOGS/$name.log" | sed 's/^/  /'
 done
 
 echo
 echo "passed $pass, failed $fail, skipped $skipped"
+echo "logs:    $LOGS"
+echo "metrics: $METRICS"
+
+# Per-phase table across every case in this run, plus a diff against the
+# previous run if one was kept. The point of persisting these is that a
+# question like "did that change slow analysis down" can be answered by
+# reading two runs instead of re-running and remembering.
+node --input-type=commonjs - "$METRICS" "$PREVIOUS" <<'NODE'
+const fs = require('node:fs'), path = require('node:path');
+const [dir, prevDir] = process.argv.slice(2);
+const load = (d) => { try { return fs.readdirSync(d).filter(f => f.endsWith('.json'))
+    .map(f => JSON.parse(fs.readFileSync(path.join(d, f), 'utf8'))); } catch { return []; } };
+const now = load(dir), prev = load(prevDir);
+if (!now.length) { console.log('\n(no metrics written)'); process.exit(0); }
+const byLabel = new Map(prev.map(r => [r.label, r]));
+const s = (ms) => (ms / 1000).toFixed(1) + 's';
+console.log('\n=== timings ===');
+console.log('case'.padEnd(30) + 'total'.padStart(9) + 'vs prev'.padStart(10) + '  slowest phase');
+for (const r of now.sort((a, b) => b.totalMs - a.totalMs)) {
+    const p = byLabel.get(r.label);
+    const delta = p ? `${r.totalMs >= p.totalMs ? '+' : ''}${((r.totalMs - p.totalMs) / 1000).toFixed(1)}s` : '-';
+    const slow = (r.phases || []).filter(x => x.delta != null).sort((a, b) => b.delta - a.delta)[0];
+    console.log(String(r.label).padEnd(30) + s(r.totalMs).padStart(9) + delta.padStart(10) +
+        '  ' + (slow ? `${slow.name} ${s(slow.delta)}` : '-'));
+}
+const withGpu = now.filter(r => r.gpu && r.gpu.dispatches);
+if (withGpu.length) {
+    console.log('\n=== gpu analyze dispatches ===');
+    for (const r of withGpu) console.log(String(r.label).padEnd(30) +
+        `${r.gpu.dispatches} dispatches, batchSize ${r.gpu.batchSizeMin}..${r.gpu.batchSizeMax}`);
+}
+NODE
 [ "$fail" = 0 ]

@@ -134,11 +134,19 @@ async function safeMapAsync(buffer, mode) {
         // "invalid due to a previous error" / "Invalid Buffer" appear on drivers where the
         // device-lost event never fired but the buffer was already invalidated by a prior GPU error.
         const msg = err && err.message || '';
+        // Case-INSENSITIVE, which is not cosmetic. The rejection raced here by
+        // deviceLostSignal carries OUR OWN message, "GPU device was lost during
+        // operation." — lowercase `device`, so the old `includes('Device')`
+        // never matched it. The one error shape guaranteed to arrive here was
+        // the one shape we failed to recognise: it fell through to `throw err`,
+        // no recovery was attempted, no GPU_DEVICE_RECOVERED sentinel was
+        // raised, and withDeviceRecoveryRetry never got the chance to retry.
+        const lower = msg.toLowerCase();
         const looksLikeDeviceLost =
-            msg.includes('Instance reference') ||
-            (msg.includes('Device') && msg.includes('lost')) ||
-            msg.includes('invalid due to a previous error') ||
-            msg.includes('Invalid Buffer');
+            lower.includes('instance reference') ||
+            (lower.includes('device') && lower.includes('lost')) ||
+            lower.includes('invalid due to a previous error') ||
+            lower.includes('invalid buffer');
         if (looksLikeDeviceLost) {
             deviceLost = true;
             device = null;
@@ -179,6 +187,80 @@ async function withDeviceRecoveryRetry(label, fn) {
         console.warn(`[GPU] ${label}: device recovered mid-batch, retrying once`);
         return await fn();
     }
+}
+
+/**
+ * Largest analyze chunk this worker will attempt, in frames. Starts unbounded —
+ * the caller has already sized the batch via 'get-max-batch-size' — and only
+ * ever ratchets DOWN, when a dispatch costs us the device.
+ *
+ * It persists for the worker's lifetime rather than resetting per call because
+ * what a device loss teaches us is a property of the MACHINE, not of that
+ * batch. Re-discovering it on the next batch would cost another device loss,
+ * and MAX_REINIT_ATTEMPTS only allows three per worker lifetime.
+ */
+let analyzeBatchCeiling = Infinity;
+
+/**
+ * Run analyzeBatch over `frames`, halving the chunk size each time a dispatch
+ * loses (and recovers) the device.
+ *
+ * This is the net under calcPerFrameBufferBytes. That number is now honest, but
+ * the budget it is checked against is still device.limits.maxBufferSize, which
+ * is a per-allocation cap standing in for free VRAM — on a machine whose GPU
+ * memory is shared with the system, the real budget moves with whatever else is
+ * resident, so no static calculation can be right every time. Evidence it
+ * moves: one session retried the same file at the same size four times and got
+ * four different failure points, from "died on the first dispatch" to "analysed
+ * 1500 frames first".
+ *
+ * Halving on the FIRST loss rather than replaying at the same size (what
+ * withDeviceRecoveryRetry does) is deliberate: a same-size replay into a
+ * too-small memory budget just spends another of the three recovery attempts to
+ * learn nothing.
+ *
+ * The validation scope is per chunk so it is pushed and popped on the device
+ * that actually ran the work; a scope spanning a recovery would be popped on a
+ * device that no longer exists.
+ */
+async function analyzeBatchWithCeiling(frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect) {
+    const out = [];
+    let start = 0;
+    let singleFrameRetried = false;
+    while (start < frames.length) {
+        const size = Math.max(1, Math.min(analyzeBatchCeiling, frames.length - start));
+        const chunk = frames.slice(start, start + size);
+        try {
+            const res = await withGpuValidation('analyze-batch', () =>
+                analyzeBatch(chunk, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect));
+            out.push(...res);
+            start += chunk.length;
+        } catch (err) {
+            if (((err && err.message) || '') !== 'GPU_DEVICE_RECOVERED') throw err;
+            if (size > 1) {
+                analyzeBatchCeiling = Math.max(1, Math.floor(size / 2));
+                self.postMessage({
+                    type: 'log', level: 'warn',
+                    message: `GPU analyze: device lost at ${size} frames per dispatch, retrying at ${analyzeBatchCeiling}`
+                });
+                // Structured twin of the log line above. The log alone is not
+                // enough to grade this: logs_tail keeps 50 lines and a silent
+                // job never delivers its pings, so the runs we most want to
+                // know about are exactly the ones whose logs do not arrive.
+                self.postMessage({
+                    type: 'analyze-batch-reduced',
+                    from: size, to: analyzeBatchCeiling, width, height,
+                });
+                continue;
+            }
+            // Already down to one frame, so there is no smaller request to make.
+            // Allow a single replay (what withDeviceRecoveryRetry used to give
+            // this path) in case the loss was transient rather than about size.
+            if (!singleFrameRetried) { singleFrameRetried = true; continue; }
+            throw err;
+        }
+    }
+    return out;
 }
 
 /**
@@ -698,18 +780,47 @@ reinitializeGpu = async function() {
  * Calculate total GPU buffer bytes needed for a single frame at given dimensions/bitDepth.
  * Used by both the memory check and getAnalyzeBuffers to stay in sync.
  */
+/**
+ * Total bytes getAnalyzeBuffers() will allocate per frame, BEFORE its 1.2
+ * headroom (the caller applies that).
+ *
+ * This must enumerate every buffer getAnalyzeBuffers creates. It used to list
+ * only four of them — 48 B/px against the 72 B/px actually allocated — which
+ * made the batch gate in 'get-max-batch-size' about 1.5x optimistic. That was
+ * survivable while the real backstop was a throw from createBuffer(), which is
+ * what the original comment here assumed. It isn't: exceeding the per-buffer
+ * LIMITS throws and is caught, but exceeding physical VRAM does not. The
+ * allocation succeeds and the driver fails later at residency time, arriving as
+ * an uncatchable device loss ("MakeResident has failed due to excessive video
+ * memory usage"). So this number is the only gate standing between a 50-sample
+ * crop-detection batch and a dead device on a low-VRAM machine, and it has to
+ * be honest.
+ *
+ * Sized off SOURCE dimensions on purpose. The analysis buffers shrink when
+ * chooseAnalyzeFactor downsamples, so assuming no downsample over-estimates,
+ * and over-estimating is the safe direction here.
+ *
+ * KEEP IN SYNC with getAnalyzeBuffers(). Omitted as negligible: the 16-byte
+ * downscaledRgbaBuffer placeholder and the 16 B/frame circularity pair.
+ */
 function calcPerFrameBufferBytes(width, height, bitDepth = 8) {
     const pixelCount = width * height;
     const numWorkgroups = Math.ceil(pixelCount / 256);
     const rgbaBpp = bitDepth === 16 ? 16 : 4;
     return (
-        pixelCount * 4 +                    // pixelBufferSize (input)
-        pixelCount * rgbaBpp +               // rgbaBufferSize
-        pixelCount * 6 * 4 +                // momentsPixelSize
-        pixelCount * 4 * 4 +                // boundsPixelSize
-        numWorkgroups * 4 +                 // reductionSize (1 float/workgroup: tenengrad)
-        numWorkgroups * 6 * 4 +             // momentsReductionSize
-        numWorkgroups * 4 * 4               // boundsReductionSize
+        // inputBuffers is an ARRAY of MAX_CONCURRENT_BATCHES buffers, not one.
+        pixelCount * 4 * MAX_CONCURRENT_BATCHES +
+        pixelCount * rgbaBpp +              // rgbaBuffer
+        pixelCount * rgbaBpp +              // rgbaReadback
+        pixelCount * 4 +                    // grayBuffer
+        pixelCount * 4 +                    // grayReadback
+        pixelCount * 4 +                    // blurredGrayBuffer
+        pixelCount * 4 +                    // tenengradBuffer
+        pixelCount * 6 * 4 +                // momentsBuffer
+        pixelCount * 4 * 4 +                // boundsBuffer
+        numWorkgroups * 4 * 2 +             // reductionBuffer + reductionReadback
+        numWorkgroups * 6 * 4 * 2 +         // momentsReductionBuffer + momentsReadback
+        numWorkgroups * 4 * 4 * 2           // boundsReductionBuffer + boundsReadback
     );
 }
 
@@ -750,6 +861,36 @@ async function withGpuValidation(label, fn) {
             try { d.popErrorScope().catch(() => {}); } catch { /* device gone */ }
         }
     }
+}
+
+/**
+ * Total bytes one analyze dispatch may allocate across ALL its buffers.
+ *
+ * maxBufferSize is a PER-ALLOCATION cap — 2-4GB on desktop — and using it as
+ * the total working-set budget is what let a 50-sample crop-detection batch ask
+ * for 2.2GB on a machine with 4GB shared between CPU and GPU. Fitting the
+ * limits is not the same as fitting in physical memory, and WebGPU exposes no
+ * free-VRAM query, so the closest portable signal we have is
+ * navigator.deviceMemory: system RAM in GB, which on an integrated GPU is the
+ * pool its memory is carved out of.
+ *
+ * 256MB per GB is a heuristic, picked so it only bites where the evidence says
+ * it should: 8GB or more keeps exactly today's budget and only low-memory
+ * devices are pulled down. This is a better STARTING point, not a guarantee —
+ * analyzeBatchWithCeiling still discovers the real limit if this one is wrong.
+ *
+ * Two limits worth knowing before trusting it:
+ *  - deviceMemory is Chromium-only. Safari and Firefox report nothing, so we
+ *    fall through to maxBufferSize and this does NOTHING on iOS — which is a
+ *    platform that needs it more than most, not less.
+ *  - The value is not capped at 8 as the fingerprinting guidance suggests: a
+ *    32GB Mac reported 32 through this very path. So do not read a large
+ *    number as "saturated"; it may be the real figure.
+ */
+function analyzeMemoryBudgetBytes(maxBufferSize) {
+    const gb = (typeof navigator !== 'undefined' && navigator.deviceMemory) || 0;
+    if (!gb) return maxBufferSize;
+    return Math.max(256 * 1024 * 1024, Math.min(maxBufferSize, gb * 256 * 1024 * 1024));
 }
 
 function analyzeBindingLimitBytes() {
@@ -2927,7 +3068,8 @@ self.addEventListener('message', async (e) => {
         const maxBindingSize = device ? device.limits.maxStorageBufferBindingSize : (128 * 1024 * 1024);
         const effectiveLimit = Math.min(maxBufferSize, maxBindingSize);
         const batchByBinding = Math.floor(effectiveLimit / (largestPerFrame * 1.2));
-        const batchByTotal = Math.floor(maxBufferSize / (perFrameBytes * 1.2));
+        const totalBudget = analyzeMemoryBudgetBytes(maxBufferSize);
+        const batchByTotal = Math.floor(totalBudget / (perFrameBytes * 1.2));
         const rawBatch = Math.min(batchByBinding, batchByTotal);
         const deviceCanFit = rawBatch >= 1;
         const maxBatch = Math.max(1, rawBatch);
@@ -2942,7 +3084,24 @@ self.addEventListener('message', async (e) => {
         const analyzeLargest = calcLargestPerFrameBufferBytes(
             Math.ceil(width / analyzeFactor), Math.ceil(height / analyzeFactor), bitDepth);
         const deviceCanFitAnalysis = analyzeLargest * 1.2 <= effectiveLimit;
-        self.postMessage({ type: 'max-batch-size', maxBatch, deviceCanFit, perFrameBytes, maxBufferSize, maxBindingSize, largestPerFrame, analyzeFactor, deviceCanFitAnalysis });
+        self.postMessage({ type: 'max-batch-size', maxBatch, deviceCanFit, perFrameBytes, maxBufferSize, maxBindingSize, largestPerFrame, analyzeFactor, deviceCanFitAnalysis,
+            // Reported so the chosen batch size can be explained after the
+            // fact. Without totalBudget and deviceMemoryGb there is no way to
+            // tell a machine that was held back by analyzeMemoryBudgetBytes
+            // from one that simply has small limits — which is the difference
+            // between the 256MB/GB heuristic working and it being dead weight.
+            totalBudget,
+            // null, not a stand-in. navigator.deviceMemory is Chromium-only:
+            // Safari and Firefox never report it, so on those browsers the
+            // budget heuristic below does nothing at all and the telemetry has
+            // to say so rather than imply a reading was taken.
+            deviceMemoryGb: (typeof navigator !== 'undefined' && navigator.deviceMemory) || null,
+            // Whether the limits above came from a real device. With no device
+            // the two fall back to WebGPU's spec floors (256/128MB), which are
+            // plausible-looking numbers no hardware actually reported — exactly
+            // the kind of value that gets averaged into a conclusion later.
+            limitsSource: device ? 'device' : 'fallback',
+            width, height, bitDepth });
         return;
     }
 
@@ -2955,9 +3114,10 @@ self.addEventListener('message', async (e) => {
         const { frames, width, height, bayerPattern, threshold, requestId, metadataOnly, grayOnly = false, lowResCropDetect = false } = e.data;
 
         try {
-            const results = await withGpuValidation('analyze-batch', () =>
-                withDeviceRecoveryRetry('analyze-batch', () =>
-                    analyzeBatch(frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect)));
+            // Chunking + the validation scope both live inside here, so a
+            // device loss halves the dispatch instead of failing the stack.
+            const results = await analyzeBatchWithCeiling(
+                frames, width, height, bayerPattern, threshold, metadataOnly, grayOnly, lowResCropDetect);
             // Transfer uint8Buffer or float32Buffer depending on mode (none in grayOnly mode)
             const transferables = results.map(r => r.uint8Buffer || r.float32Buffer).filter(b => b);
             self.postMessage({ type: 'analyze-result', requestId, results, analyzeFactor: lastAnalyzeFactor }, transferables);

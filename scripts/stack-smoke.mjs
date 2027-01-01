@@ -25,6 +25,8 @@
 // null and every run dies on "GPU required" instead of testing anything.
 import { chromium } from 'playwright';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 
 const argv = process.argv.slice(2);
 function flag(name, fallback) {
@@ -64,6 +66,9 @@ const manualThreshold = argv.includes('--manual-threshold') && argv.splice(argv.
 // CROP_OVERHANG_WIP.md - 10 and 15 were clean on the Mars SER, 25 and 55 were
 // not. Any report of a capture that "used to work" should name its margin.
 const cropMargin = flag('crop-margin', null);
+// Names the metrics artifact. The sweep passes its case name so a run's
+// numbers can be found again without remembering which file it used.
+const label = flag('label', null);
 // Sun/Moon vs planet. Worth driving from here because the combination that
 // broke - surface mode plus manual threshold - cannot be reached any other way
 // from a script, and it is the combination 114 production runs a month hit.
@@ -117,6 +122,51 @@ if (lowRes) {
     });
 }
 
+// ---------------------------------------------------------------- metrics
+// Capture the standardized step stream so every run reports the same phase
+// boundaries, rather than each case being timed by hand afterwards.
+//
+// The source is window.eise.track, which useTracking.js routes every event
+// through. That is deliberate: `stack_step` is the SAME vocabulary production
+// analytics uses, so a phase measured here is directly comparable to
+// stack-timelines.mjs output from a real session. Scraping the UI log instead
+// would have meant a different, reader-specific marker set per case.
+//
+// The shim does NOT forward to the real beacon. Smoke runs have no business in
+// the analytics DB, and a sweep is ~28 stack_start events per run.
+await page.addInitScript(() => {
+    const store = { t0: Date.now(), events: [], gpu: [] };
+    window.__smoke = store;
+    let real;
+    const track = (event, props) => {
+        store.events.push({ t: Date.now() - store.t0, event, props: props || null });
+        return Promise.resolve(true);
+    };
+    Object.defineProperty(window, 'eise', {
+        configurable: true,
+        get: () => ({ ...(real || {}), track }),
+        set: (v) => { real = v; },
+    });
+});
+
+// Worker console carries the dispatch sizing we cannot see from the DOM:
+// "[GPU] analyzeBatch: bitDepth=8, batchSize=11, ..." is what answers "did a
+// change make batches smaller, and by how much".
+const gpuLines = [];
+const runStart = Date.now();
+// Harness-side milestones. Without these the phase table starts at
+// stack_start, and for readers that analyse every frame BEFORE stacking
+// begins (SER/debayer does) that leaves the single biggest chunk of the run
+// unaccounted for — 17.5s of a 21.9s run on the first version of this.
+const marks = [];
+const mark = (name) => marks.push({ name, t: Date.now() - runStart });
+page.on('console', (msg) => {
+    const text = msg.text();
+    if (text.startsWith('[GPU]') || text.includes('frames/dispatch')) {
+        gpuLines.push({ t: Date.now() - runStart, text });
+    }
+});
+
 await page.goto(origin, { waitUntil: 'domcontentloaded' });
 
 const gpu = await page.evaluate(async () => ({
@@ -140,6 +190,7 @@ await page.waitForFunction(() => {
     return !!el && !el.disabled;
 }, null, { timeout: 30_000 });
 await page.waitForTimeout(2000);
+mark('page-ready');
 
 // Percentage mode, so a run finishes without a human picking a threshold.
 // --manual-threshold leaves it off on purpose: the run then stops at the
@@ -152,6 +203,7 @@ if (percentage) await page.fill('.opt-inline .number-input', String(percentage))
 
 console.log(`selecting ${files.length} file(s): ${files.map(f => path.basename(f)).join(', ')}`);
 await page.setInputFiles('#file-upload', files);
+mark('files-selected');
 
 // Only multiple SER/AVI raise the batch question; image sequences go straight
 // to the Stack button, so look for the dialog rather than assume it.
@@ -173,6 +225,7 @@ if (hasDialog) {
     await page.click('.selected-files .action-buttons .btn-primary');
     console.log('pressed Stack');
 }
+mark('stack-pressed');
 
 // Ways a run can end: the post-processor (success), an error card, the batch
 // dialog returning (the issue-9 loop), or a prompt that wants a human.
@@ -247,6 +300,90 @@ const ok = expected === 'error'
     : outcome === expected;
 console.log(`\noutcome: ${outcome || 'timed out'}`);
 console.log(`expected: ${expected} - ${ok ? 'PASS' : 'FAIL'}`);
+
+// ---------------------------------------------------------------- metrics
+// Printed for every run, pass or fail. A failing case's phase table is the
+// more interesting one: it shows where the time went before it died.
+const captured = await page.evaluate(() => window.__smoke || { events: [], t0: 0 }).catch(() => ({ events: [] }));
+// The page's clock starts when the init script runs, the harness's when the
+// browser launches. Both are Date.now() on one machine, so rebase the page
+// events onto the harness origin — without this a page event can sort BEFORE
+// a harness mark that really happened first, and show a negative delta.
+const pageOffset = (captured.t0 || runStart) - runStart;
+const evs = (captured.events || []).map(e => ({ ...e, t: e.t + pageOffset }));
+const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
+const phases = [];
+for (let i = 0; i < marks.length; i++) {
+    phases.push({ name: marks[i].name, at: marks[i].t, delta: i ? marks[i].t - marks[i - 1].t : marks[i].t });
+}
+const startEv = evs.find(e => e.event === 'stack_start');
+let prev = startEv ? startEv.t : null;
+for (const e of evs) {
+    if (e.event === 'stack_start') {
+        const lastMark = marks.length ? marks[marks.length - 1].t : null;
+        phases.push({ name: 'stack_start', at: e.t, delta: lastMark == null ? null : e.t - lastMark });
+        prev = e.t; continue;
+    }
+    if (prev == null) continue;
+    const isStep = e.event === 'stack_step';
+    const isTerm = /^stack_(finished|failed|cancelled|abandoned)$/.test(e.event);
+    if (!isStep && !isTerm) continue;
+    const name = isStep ? (e.props?.step || 'step') : e.event.toUpperCase();
+    phases.push({ name, at: e.t, delta: e.t - prev });
+    prev = e.t;
+}
+const batchSizes = gpuLines
+    .map(l => Number((l.text.match(/batchSize=(\d+)/) || [])[1]))
+    .filter(n => Number.isFinite(n));
+const dispatches = batchSizes.length;
+
+console.log('\nmetrics:');
+console.log(`  total            ${secs(Date.now() - runStart)}`);
+if (phases.length) {
+    console.log(`  ${'phase'.padEnd(30)}${'at'.padStart(8)}${'delta'.padStart(9)}`);
+    for (const p of phases) {
+        console.log(`  ${p.name.padEnd(30)}${secs(p.at).padStart(8)}${(p.delta == null ? '-' : secs(p.delta)).padStart(9)}`);
+    }
+} else {
+    console.log('  (no stack_start seen — nothing to phase)');
+}
+const slowest = phases.filter(p => p.delta != null).sort((a, b) => b.delta - a.delta).slice(0, 3);
+if (slowest.length) {
+    console.log(`  slowest          ${slowest.map(p => `${p.name} ${secs(p.delta)}`).join(', ')}`);
+}
+if (dispatches) {
+    console.log(`  gpu analyze      ${dispatches} dispatches, batchSize min ${Math.min(...batchSizes)} / max ${Math.max(...batchSizes)}`);
+}
+
+// Persisted so a later run can be compared against this one without re-running
+// it. Outside the repo by default: this is build output, not source.
+const metricsDir = process.env.EISE_SMOKE_METRICS
+    || path.join(os.tmpdir(), 'eise-smoke-metrics');
+const slug = (label || path.basename(files[0])).replace(/[^A-Za-z0-9._-]+/g, '_');
+try {
+    fs.mkdirSync(metricsDir, { recursive: true });
+    const record = {
+        label: label || null,
+        files: files.map(f => path.basename(f)),
+        startedIso: new Date(runStart).toISOString(),
+        outcome: outcome || 'timed out',
+        expected, pass: ok,
+        totalMs: Date.now() - runStart,
+        phases, marks,
+        // Raw stream as well as the phase view. `phases` keeps only stack_step
+        // and terminals; anything else the app tracks (gpu_analyze_sizing,
+        // gpu_batch_reduced, file_rejected) is invisible without this, and
+        // those are exactly the events you want to confirm actually fire.
+        events: evs,
+        gpu: { dispatches, batchSizeMin: dispatches ? Math.min(...batchSizes) : null, batchSizeMax: dispatches ? Math.max(...batchSizes) : null },
+        gpuLines,
+        flags: { mode, percentage, cropMargin, surface: !!surfaceMode, lowRes: !!lowRes, noGpu: !!noGpu, manualThreshold: !!manualThreshold },
+    };
+    fs.writeFileSync(path.join(metricsDir, `${slug}.json`), JSON.stringify(record, null, 2));
+    console.log(`  json             ${path.join(metricsDir, `${slug}.json`)}`);
+} catch (err) {
+    console.log(`  (could not write metrics: ${err.message})`);
+}
 if (screenshot) {
     // Let the post-processor paint its canvas before capturing.
     await page.waitForTimeout(3000);

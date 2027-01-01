@@ -6,6 +6,7 @@ import { useEventBus } from '@/composables/eventBus';
 import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { reportError } from '@/composables/useSentryReporting';
 import { useProcessingState } from '@/composables/useProcessingState';
+import { useTracking } from '@/composables/useTracking';
 
 // Singleton GPU worker - shared across all readers
 let gpuWorker = null;
@@ -19,11 +20,22 @@ const MAX_WORKER_LOG_REPORTS = 3;
 // Cache getMaxBatchSize results per (width, height, bitDepth) — the underlying
 // message round-trip is ~1ms but adds up on hot paths. Cleared on terminate.
 const maxBatchCache = new Map();
+// Caps on the two sizing events below. Both are deliberately NOT stack_step
+// events: markStackStep would make them `last_step`, and the "where did the
+// run die" breakdown those terminals feed is the thing that located this bug
+// in the first place. They carry getTrackingContext() explicitly instead, so
+// they still join on stack_job_id.
+let sizingReports = 0;
+let reductionReports = 0;
+const MAX_SIZING_REPORTS = 5;
+const MAX_REDUCTION_REPORTS = 3;
+export function __resetAnalyzeTelemetryCaps() { sizingReports = 0; reductionReports = 0; }
 
 export function useWebGpuAnalyzeWorker() {
     const { addLog, emit } = useEventBus();
     const { workerUrl } = useWorkerUrl();
-    const { getLowResCropDetect } = useProcessingState();
+    const { getLowResCropDetect, getTrackingContext } = useProcessingState();
+    const { track } = useTracking();
 
     // Route worker-side {type: 'log'} messages into the app logger + Sentry.
     // Without this, uncaptured WebGPU validation errors (e.g. buffer > maxBufferSize)
@@ -68,6 +80,20 @@ export function useWebGpuAnalyzeWorker() {
             } else if (e.data.type === 'device-recovered') {
                 addLog('GPU device recovered');
                 emit('stack-step', 'gpu_device_recovered');
+            } else if (e.data.type === 'analyze-batch-reduced') {
+                // The halving actually fired. This is the single event that
+                // says the retry path did its job, rather than the run having
+                // survived for some unrelated reason.
+                if (reductionReports < MAX_REDUCTION_REPORTS) {
+                    reductionReports++;
+                    track('gpu_batch_reduced', {
+                        from_frames: e.data.from,
+                        to_frames: e.data.to,
+                        frame_w: e.data.width,
+                        frame_h: e.data.height,
+                        ...getTrackingContext(),
+                    });
+                }
             }
         });
     }
@@ -215,9 +241,36 @@ export function useWebGpuAnalyzeWorker() {
     async function getMaxBatchCached(width, height, bitDepth = 8) {
         const key = `${width}x${height}x${bitDepth}`;
         if (maxBatchCache.has(key)) return maxBatchCache.get(key);
-        const maxBatch = await getMaxBatchSize(width, height, bitDepth);
-        maxBatchCache.set(key, maxBatch);
-        return maxBatch;
+        const info = await queryMaxBatchInfo(width, height, bitDepth);
+        maxBatchCache.set(key, info.maxBatch);
+        // Reported on the cache miss, so it fires once per distinct frame size
+        // rather than once per dispatch. This is the record of what the device
+        // said and what we decided: without it, a batch size in production can
+        // only be guessed at from the source, which is how a 1.5x error in
+        // calcPerFrameBufferBytes went unnoticed.
+        if (sizingReports < MAX_SIZING_REPORTS) {
+            sizingReports++;
+            const mb = (b) => (typeof b === 'number' ? Math.round(b / 1048576) : null);
+            track('gpu_analyze_sizing', {
+                frame_w: width,
+                frame_h: height,
+                bit_depth: bitDepth,
+                batch_frames: info.maxBatch,
+                per_frame_mb: mb(info.perFrameBytes),
+                budget_mb: mb(info.totalBudget),
+                max_buffer_mb: mb(info.maxBufferSize),
+                max_binding_mb: mb(info.maxBindingSize),
+                device_memory_gb: info.deviceMemoryGb ?? null,
+                // 'fallback' means no GPU device existed and the limits above
+                // are spec floors, not readings. Filter these out before
+                // drawing any conclusion about real hardware.
+                limits_source: info.limitsSource ?? null,
+                analyze_factor: info.analyzeFactor ?? null,
+                device_can_fit: info.deviceCanFit ?? null,
+                ...getTrackingContext(),
+            });
+        }
+        return info.maxBatch;
     }
 
     /**
