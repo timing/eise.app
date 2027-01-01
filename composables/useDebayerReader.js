@@ -28,6 +28,7 @@ import { getGpuBayerPattern as serGetGpuBayerPattern, isRgbColor, SER_COLOR_BGR 
 import { opencvToGpuPattern } from '@/composables/useAviParser';
 import { packRgb8ToRgba, packRgb16ToRgba } from '@/composables/rgbSerPacking';
 import { useProcessingState } from '@/composables/useProcessingState';
+import { useDesktopSettings } from '@/composables/useDesktopSettings';
 
 /**
  * Map OpenCV Bayer pattern names to GPU shader pattern indices
@@ -737,9 +738,14 @@ export function useDebayerReader() {
         const mp = (width * height / 1e6).toFixed(1);
         const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
         const limitMb = Math.round(Math.min(info.maxBufferSize ?? Infinity, info.maxBindingSize ?? Infinity) / 1048576);
+        // Suggesting the desktop app to someone already in it is useless advice
+        // and reads as an app that doesn't know where it's running. The buffer
+        // limit belongs to the hardware either way, so downscaling is all that
+        // is left to suggest there.
+        const { isElectron } = useDesktopSettings();
         const msg = isMobile
             ? `Your frames are ${width}×${height} (${mp}MP), too large for this mobile GPU (${limitMb}MB per buffer). Open eise.app on a laptop or desktop for files this size.`
-            : `Frames are ${width}×${height} (${mp}MP) — a single frame's analysis buffer exceeds this GPU's ${limitMb}MB per-buffer limit. Downscale below ~4000×4000, or use the desktop app.`;
+            : `Frames are ${width}×${height} (${mp}MP) — a single frame's analysis buffer exceeds this GPU's ${limitMb}MB per-buffer limit. Downscale below ~4000×4000${isElectron.value ? '' : ', or use the desktop app'}.`;
         addLog(msg);
         // UserError so FileUploader renders it as an expected condition rather
         // than a crash, and it stays out of the Sentry error budget — this is a

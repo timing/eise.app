@@ -10,6 +10,7 @@ import { useProcessingState } from '@/composables/useProcessingState';
 import { decodeTIFF } from '@/utils/tiffDecoder.js';
 import { createSizeSpread } from '@/composables/objectSizeSpread';
 import { detectImageFormat, decodeHeicToBitmap } from '@/composables/useDirectImageLoad';
+import { useDesktopSettings } from '@/composables/useDesktopSettings';
 
 // Native image formats that browsers can decode directly
 const NATIVE_FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
@@ -815,8 +816,13 @@ export function useImageReader() {
             } else {
                 // Quote the measured limit, as the debayer path does: "too
                 // large" without a number gives the user nothing to aim at.
+                // Inside the desktop app, pointing at the desktop app is both
+                // useless and a tell that we don't know where we're running.
+                // The GPU limit is the hardware's either way, so the only
+                // honest advice left is to downscale.
+                const { isElectron } = useDesktopSettings();
                 const msg = deviceLimitMb
-                    ? `Frames are ${firstWidth}×${firstHeight} (${mp}MP) — a single frame's analysis buffer exceeds this GPU's ${deviceLimitMb}MB per-buffer limit. Downscale, or use the desktop app.`
+                    ? `Frames are ${firstWidth}×${firstHeight} (${mp}MP) — a single frame's analysis buffer exceeds this GPU's ${deviceLimitMb}MB per-buffer limit. Downscale${isElectron.value ? ' below ~4000×4000' : ', or use the desktop app'}.`
                     : `Frames are too large: ${firstWidth}×${firstHeight} (${mp}MP). Downscale below ~4000×4000 and try again.`;
                 addLog(msg);
                 emit('upload-error', {

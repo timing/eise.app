@@ -1,5 +1,6 @@
 import { createFFmpeg } from '@ffmpeg/ffmpeg';
 import { useEventBus } from '@/composables/eventBus';
+import { useDesktopSettings } from '@/composables/useDesktopSettings';
 
 // Thrown when the current browser can't run FFmpeg-WASM at all (missing
 // SharedArrayBuffer, i.e. no cross-origin isolation). Callers should present
@@ -17,6 +18,14 @@ export default defineNuxtPlugin(nuxtApp => {
 	let isLoaded = false;
 
 	const { addLog, emit } = useEventBus();
+	const { isElectron } = useDesktopSettings();
+
+	// Same condition, two audiences. Pointing a desktop user at the desktop app
+	// is both useless advice and a signal that the app does not know where it is
+	// running, so the suggestion is dropped once we are already in the shell.
+	const outOfMemoryMessage = () => isElectron.value
+		? 'Your device ran out of memory while decoding this video. Try lowering the max-frames limit or using a shorter clip.'
+		: 'Your device ran out of memory while decoding this video. Try lowering the max-frames limit, using a shorter clip, or the Eise desktop app for large files.';
 
 	// Cleanup on page unload to help release WASM memory
 	if (typeof window !== 'undefined') {
@@ -45,14 +54,14 @@ export default defineNuxtPlugin(nuxtApp => {
 			const msg = event?.error?.message || event?.message || '';
 			if (!isFFmpegPthreadAbort(msg)) return;
 			addLog(`FFmpeg ran out of memory: ${msg}`);
-			emit('upload-error', 'Your device ran out of memory while decoding this video. Try lowering the max-frames limit, using a shorter clip, or the Eise desktop app for large files.');
+			emit('upload-error', outOfMemoryMessage());
 			emit('show-error');
 		});
 		window.addEventListener('unhandledrejection', (event) => {
 			const msg = event?.reason?.message || String(event?.reason || '');
 			if (!isFFmpegPthreadAbort(msg)) return;
 			addLog(`FFmpeg ran out of memory: ${msg}`);
-			emit('upload-error', 'Your device ran out of memory while decoding this video. Try lowering the max-frames limit, using a shorter clip, or the Eise desktop app for large files.');
+			emit('upload-error', outOfMemoryMessage());
 			emit('show-error');
 		});
 	}
