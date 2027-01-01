@@ -2498,12 +2498,7 @@ async function processFiles(files, options = {}) {
 							},
 							{
 								label: 'Open in Safari',
-								description: 'Safari on macOS and iOS decodes HEIC natively.'
-							},
-							{
-								label: 'Download the Eise desktop app',
-								description: 'The Mac, Windows and Linux builds ship their own decoder and handle any format.',
-								url: '/download/'
+								description: 'Safari on macOS and iOS decodes HEIC natively. Other browsers have no HEIC decoder at all.'
 							}
 						]
 					);

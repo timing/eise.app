@@ -9,6 +9,7 @@ import { useWorkerUrl } from '@/composables/useWorkerUrl';
 import { useProcessingState } from '@/composables/useProcessingState';
 import { decodeTIFF } from '@/utils/tiffDecoder.js';
 import { createSizeSpread } from '@/composables/objectSizeSpread';
+import { detectImageFormat, decodeHeicToBitmap } from '@/composables/useDirectImageLoad';
 
 // Native image formats that browsers can decode directly
 const NATIVE_FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'];
@@ -25,9 +26,19 @@ function isTiffFile(file) {
     return file.type === 'image/tiff' || fileName.endsWith('.tif') || fileName.endsWith('.tiff');
 }
 
-// Check if file requires FFmpeg conversion
+function isHeicFile(file) {
+    return detectImageFormat(file).isHeic;
+}
+
+// Check if file requires FFmpeg conversion.
+//
+// HEIC is excluded deliberately. Our FFmpeg core is 4.3, which has no HEIF
+// demuxer at all, so every HEIC sent here failed with "FFmpeg did not produce
+// output. The file may be corrupted" -- blaming the user's file for a format
+// we simply cannot read (Sentry EISE-11A, EISE-102). It now goes down the same
+// browser-native lane the single-image path has always used.
 function requiresFFmpeg(file) {
-    return !NATIVE_FORMATS.includes(file.type) && !isTiffFile(file);
+    return !NATIVE_FORMATS.includes(file.type) && !isTiffFile(file) && !isHeicFile(file);
 }
 
 // Center-crop RGBA data to target dimensions. Source must be >= target.
@@ -177,6 +188,19 @@ export function useImageReader() {
             width: img.width,
             height: img.height
         };
+    }
+
+    // Decode a HEIC/HEIF file to RGBA via the browser's own decoder. Throws on
+    // any browser without one, which is every Chromium and Firefox build.
+    async function decodeHeicFileToRgba(file) {
+        const bitmap = await decodeHeicToBitmap(file);
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        const imageData = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+        const dims = { width: bitmap.width, height: bitmap.height };
+        bitmap.close?.();
+        return { data: imageData.data, ...dims };
     }
 
     // Decode a TIFF file to RGBA
@@ -369,7 +393,18 @@ export function useImageReader() {
         });
     }
 
-    // Convert an image file to PNG ArrayBuffer using FFmpeg
+    // Convert an image file to PNG ArrayBuffer using FFmpeg.
+    //
+    // BEFORE UPGRADING THE FFMPEG CORE, READ THIS. A core new enough to demux
+    // HEIF (7.0+) will accept a grid-tiled HEIC -- which is what every phone
+    // produces -- and silently write ONE TILE instead of the composited image.
+    // Measured on ffmpeg 7.1.1: a 4032x3024 grid HEIC is correctly reported on
+    // input as "Tile Grid ... 4032x3024" and then written out as 512x512, exit
+    // code 0, no warning. `-map 0:g:0` does not help. For a stacker that is
+    // worse than failing: we would stack a corner of each frame and hand back
+    // a confident wrong result. Any upgrade must assert that the decoded size
+    // matches the size FFmpeg reported for the input, and fail loudly if not.
+    // Cannot be asserted today: the 4.3 core cannot open a HEIC at all.
     async function convertImageToPng(file, ffmpeg, loadFFmpeg) {
         await loadFFmpeg();
         const { fetchFile } = await import('@ffmpeg/ffmpeg');
@@ -457,8 +492,24 @@ export function useImageReader() {
         let firstWidth = 0, firstHeight = 0;
 
         // Convert FFmpeg files upfront (expensive, need to cache)
+        let heicCount = 0;
+        let heicFailures = 0;
         for (let i = 0; i < frameCount; i++) {
             const file = files[i];
+            if (isHeicFile(file)) {
+                // Browser-native decode, cached like the FFmpeg files are:
+                // createImageBitmap on a HEIC is not cheap enough to repeat
+                // per frame, and the File is the only other copy we hold.
+                heicCount++;
+                try {
+                    rgbaCache.set(i, await decodeHeicFileToRgba(file));
+                } catch (error) {
+                    heicFailures++;
+                    failedIndices.add(i);
+                    addLog(`Could not decode ${file.name}: this browser has no HEIC decoder (${error?.message || error}).`);
+                }
+                continue;
+            }
             if (requiresFFmpeg(file)) {
                 try {
                     if (!ffmpegLoaded) {
@@ -481,15 +532,75 @@ export function useImageReader() {
             try { ffmpeg.exit(); } catch (e) {}
         }
 
-        addLog(`${frameCount} images to process`);
+        // Every file was HEIC and none of them decoded. Say so here with the
+        // routes out, rather than letting it fall through to the generic
+        // "Failed to load any images" three steps later -- that message is why
+        // reporters describe this as the app being broken instead of as an
+        // unsupported format.
+        if (heicFailures === frameCount) {
+            const msg = heicCount === 1
+                ? "This browser can't open HEIC/HEIF images. Save the photo as JPEG or PNG and try again, or open eise.app in Safari on a Mac or iPhone."
+                : `This browser can't open HEIC/HEIF images, so none of your ${heicCount} photos could be read. Save them as JPEG or PNG and try again, or open eise.app in Safari on a Mac or iPhone.`;
+            addLog(msg);
+            // stack-failed FIRST, on purpose. app.vue's `upload-error` hook
+            // routes into trackWatchdogFailure, which is first-writer-wins
+            // (it clears stackInFlight), so emitting the banner first would
+            // bury this as `unhandled:upload_error:<message>` and the reason
+            // would be unqueryable. Emitting here claims the report with a
+            // stable reason and makes the later upload-error a no-op for
+            // analytics while still painting the banner.
+            emit('stack-failed', {
+                component: 'useImageReader',
+                reason: 'heic_no_decoder',
+                details: { heicCount, frameCount }
+            });
+            emit('upload-error', {
+                message: msg,
+                alternatives: [
+                    {
+                        label: 'Convert the photos first',
+                        description: 'Save as JPEG or PNG (most phones have a share option to convert HEIC) and re-upload.'
+                    },
+                    {
+                        label: 'Open in Safari',
+                        description: 'Safari on macOS and iOS decodes HEIC natively. Other browsers have no HEIC decoder at all.'
+                    }
+                ]
+            });
+            emit('stop-loading');
+            return;
+        }
+
+        // Report what actually survived. Saying "N images to process" after
+        // every one of them failed to decode is what made this look like a
+        // hang rather than a failure.
+        const usableCount = frameCount - failedIndices.size;
+        addLog(failedIndices.size > 0
+            ? `${usableCount} of ${frameCount} images to process (${failedIndices.size} could not be decoded)`
+            : `${frameCount} images to process`);
 
         // Helper to load a single frame on-demand, center-cropped to firstWidth x firstHeight
         async function loadFrameRgba(index) {
             if (failedIndices.has(index)) return null;
             let rgba;
-            // FFmpeg files are cached in memory
+            // Cached in memory: FFmpeg-converted files, and HEIC.
+            //
+            // Hand out a COPY, never the cached object. Callers pass the frame
+            // to the GPU worker through framesTransferList(), which TRANSFERS
+            // rgba.data.buffer and detaches it. Returning the master would
+            // therefore destroy the cache entry on first use, and the next read
+            // of the same frame throws "An ArrayBuffer is detached and could
+            // not be cloned" -- which is what the whole stack did once HEIC
+            // started using this path. Native and TIFF files never hit it
+            // because they are re-read from the File every time, which costs
+            // strictly more than this copy.
             if (rgbaCache.has(index)) {
-                rgba = rgbaCache.get(index);
+                const cached = rgbaCache.get(index);
+                rgba = {
+                    data: new Uint8ClampedArray(cached.data),
+                    width: cached.width,
+                    height: cached.height,
+                };
             } else {
                 // Native/TIFF files are re-read from File
                 const file = files[index];
