@@ -29,7 +29,11 @@
 					</div>
 					<a :href="DOWNLOAD_URLS.windows" download class="download-btn" @click="track('download', { os: 'windows', arch: 'x64' })">Download .exe</a>
 					<p class="platform-desc">Windows 10+. Or the <a :href="DOWNLOAD_URLS.windowsArm64" download @click="track('download', { os: 'windows', arch: 'arm64' })">ARM64 build</a> for Snapdragon / Surface Pro X.</p>
-					<p class="platform-note">Click "More info" → "Run anyway" if SmartScreen appears.</p>
+					<div class="platform-note">
+						<p>Click "More info" → "Run anyway" if SmartScreen appears.</p>
+						<p>Or install it from a terminal:</p>
+						<code>winget install Eise.Eise</code>
+					</div>
 				</div>
 
 				<div class="download-card">
