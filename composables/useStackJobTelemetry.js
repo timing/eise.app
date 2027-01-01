@@ -44,6 +44,7 @@ import {
 } from '@/composables/useProcessingState';
 import { useStackLogTelemetry } from '@/composables/useStackLogTelemetry';
 import { reportError } from '@/composables/useSentryReporting';
+import { getDesktopBuildProps } from '@/composables/useDesktopSettings';
 
 // stack_ping: 2s heartbeat emitted while a stack is in flight. Fills the blind
 // spot between stack_step checkpoints, where a job can die after
@@ -146,7 +147,10 @@ export function useStackJobTelemetry() {
 		let payload;
 		try {
 			// getLogTail: pre-death context even if the pings dropped.
-			payload = { ...getStackSnapshotProps(), ...(getLogTail() || {}), ...(props || {}) };
+			// getDesktopBuildProps rides the terminal but not the heartbeat: the
+			// build cannot change mid-run, and attributing a failure to a shell
+			// and bundle only needs it on the event that reports the failure.
+			payload = { ...getStackSnapshotProps(), ...getDesktopBuildProps(), ...(getLogTail() || {}), ...(props || {}) };
 		} catch (err) {
 			payload = {
 				...(props || {}),

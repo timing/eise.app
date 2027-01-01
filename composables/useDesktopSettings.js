@@ -22,6 +22,45 @@ const isElectron = ref(false);
 // async probe lands, or on a shell too old to expose getPlatformInfo.
 const appVersion = ref(null);
 
+// The web bundle the shell is actually running, which is NOT the installer
+// version: the updater replaces the bundle in place and leaves the shell alone,
+// so two installs on the same app_version can be running different stacking
+// code. For attributing a stack failure to a build, this is the half that
+// matters. Plain module state rather than a ref: nothing renders it.
+let contentVersion = null;
+let contentCommit = null;
+
+/**
+ * Remember the shell/bundle identity from a getPlatformInfo() probe.
+ *
+ * Both app.vue (which fires electron_launch) and hydrateDesktopSettings run
+ * that probe, so whichever lands first populates this and the other is a no-op.
+ */
+export function rememberDesktopBuild(info) {
+	if (!info) return;
+	if (info.app_version) appVersion.value = info.app_version;
+	if (info.content_version !== undefined) contentVersion = info.content_version;
+	if (info.content_commit !== undefined) contentCommit = info.content_commit;
+}
+
+/**
+ * Build identity for telemetry, empty in the browser.
+ *
+ * Why stack events need it: on eise-electron every stack_* prop set was
+ * version-less, so a failure cluster could not be pinned to an installer or a
+ * bundle even with three versions launching on the same day. Spread onto
+ * stack_start, the three terminals and file_rejected, deliberately NOT onto
+ * stack_ping: it cannot change mid-run, and the heartbeat fires every 2s.
+ */
+export function getDesktopBuildProps() {
+	if (!isElectron.value) return {};
+	return {
+		app_version: appVersion.value || null,
+		content_version: contentVersion,
+		content_commit: contentCommit,
+	};
+}
+
 /**
  * First desktop build where FFmpeg actually works.
  *
@@ -129,7 +168,7 @@ function hydrateDesktopSettings() {
 	// getPlatformInfo is itself the answer (very old, so outdated).
 	Promise.resolve()
 		.then(() => window.electronAPI.getPlatformInfo?.())
-		.then((info) => { appVersion.value = info?.app_version || null; })
+		.then((info) => { appVersion.value = info?.app_version || null; rememberDesktopBuild(info); })
 		.catch(() => { appVersion.value = null; });
 }
 
@@ -141,5 +180,7 @@ export function useDesktopSettings() {
 		appVersion,
 		hydrateDesktopSettings,
 		isOutdatedDesktopShell,
+		getDesktopBuildProps,
+		rememberDesktopBuild,
 	};
 }

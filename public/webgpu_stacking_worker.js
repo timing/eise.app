@@ -13,6 +13,7 @@ import {
 
 import {
     initStackingGPU,
+    getStackInitError,
     getStackingBuffers,
     clearAccumulators,
     warpAndAccumulateBatch,
@@ -172,7 +173,13 @@ self.addEventListener('message', async (e) => {
             if (!stackingReady) {
                 stackingReady = await initStackingGPU();
                 if (!stackingReady) {
-                    throw new Error('Failed to initialize GPU stacking');
+                    // The cause rides the message: this string is what reaches
+                    // the user's log and the stack_failed beacon, and without it
+                    // a missing adapter and a rejected device look identical.
+                    const cause = getStackInitError();
+                    throw new Error(cause
+                        ? `Failed to initialize GPU stacking: ${cause}`
+                        : 'Failed to initialize GPU stacking');
                 }
             }
 
@@ -221,7 +228,13 @@ self.addEventListener('message', async (e) => {
             if (!stackingReady) {
                 stackingReady = await initStackingGPU();
                 if (!stackingReady) {
-                    throw new Error('Failed to initialize GPU stacking');
+                    // The cause rides the message: this string is what reaches
+                    // the user's log and the stack_failed beacon, and without it
+                    // a missing adapter and a rejected device look identical.
+                    const cause = getStackInitError();
+                    throw new Error(cause
+                        ? `Failed to initialize GPU stacking: ${cause}`
+                        : 'Failed to initialize GPU stacking');
                 }
             }
 

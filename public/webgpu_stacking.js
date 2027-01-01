@@ -1165,11 +1165,27 @@ let rgbaToGrayPipeline = null;
 let cachedDemosaicBuffers = null;
 let cachedDemosaicConfig = null;
 
+// Why this exists: initStackingGPU answers with a bare boolean, and the worker
+// turned every false into the same "Failed to initialize GPU stacking" string.
+// Three unrelated causes -- no WebGPU at all, no adapter, requestDevice
+// throwing -- arrived in analytics indistinguishable, and the real message went
+// only to the worker console, which no log tail captures. Four such failures on
+// one Linux install on 2027-01-01 could not be told apart. Callers that only
+// need yes/no keep working; the worker reads this to say which one it was.
+let stackInitError = null;
+
+/** Cause of the last initStackingGPU() failure, or null if it has not failed. */
+function getStackInitError() {
+    return stackInitError;
+}
+
 async function initStackingGPU() {
     if (isStackingReady) return true;
+    stackInitError = null;
 
     if (!navigator.gpu) {
         console.log('WebGPU not available for stacking');
+        stackInitError = 'navigator.gpu is undefined (no WebGPU in this context)';
         return false;
     }
 
@@ -1177,6 +1193,7 @@ async function initStackingGPU() {
         const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (!adapter) {
             console.log('No WebGPU adapter for stacking');
+            stackInitError = 'requestAdapter returned null (no adapter available to the stacking worker)';
             return false;
         }
 
@@ -1324,6 +1341,7 @@ async function initStackingGPU() {
         return true;
     } catch (e) {
         console.error('WebGPU stacking init error:', e);
+        stackInitError = String(e?.message || e);
         return false;
     }
 }
@@ -1901,7 +1919,10 @@ async function warpAndAccumulateFrame(frameData, width, height, outWidth, outHei
     if (!isStackingReady) {
         const initialized = await initStackingGPU();
         if (!initialized) {
-            throw new Error('WebGPU stacking not available');
+            const cause = getStackInitError();
+            throw new Error(cause
+                ? `WebGPU stacking not available: ${cause}`
+                : 'WebGPU stacking not available');
         }
     }
 
@@ -2000,7 +2021,10 @@ async function warpAndAccumulateBatch(frames, allShifts, width, height, outWidth
     if (!isStackingReady) {
         const initialized = await initStackingGPU();
         if (!initialized) {
-            throw new Error('WebGPU stacking not available');
+            const cause = getStackInitError();
+            throw new Error(cause
+                ? `WebGPU stacking not available: ${cause}`
+                : 'WebGPU stacking not available');
         }
     }
 
@@ -3199,6 +3223,7 @@ async function warpAndAccumulateBatchFullyGpu(
 // ES6 exports for module worker
 export {
     initStackingGPU,
+    getStackInitError,
     getStackingBuffers,
     clearAccumulators,
     warpAndAccumulateBatch,
