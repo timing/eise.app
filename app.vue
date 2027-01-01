@@ -43,6 +43,7 @@ const {
 	clearStackSettings,
 } = useProcessingState();
 const { getLogTail } = useStackLogTelemetry();
+const { getDesktopBuildProps, rememberDesktopBuild } = useDesktopSettings();
 // Owns the one-shot terminal guard AND the stack_ping heartbeat, so a terminal
 // can never be reported twice and can never leave the heartbeat running.
 const {
@@ -74,6 +75,9 @@ function stackStartProps() {
 		// two competing memory allocations apart when a mobile tab is killed
 		// mid-stack. See setFrameBudget in useProcessingState for why.
 		...getFrameBudgetProps(),
+		// Which shell and which web bundle. Null-free in the browser (the
+		// helper returns {} there), so only desktop rows carry the keys.
+		...getDesktopBuildProps(),
 	};
 }
 const router = useRouter();
@@ -165,7 +169,7 @@ provide('useGPU', useGPU);
 provide('isMobile', isMobile);
 provide('webGPUSupported', webGPUSupported);
 provide('webGPUStatus', webGPUStatus);
-provide('refreshWebGpuStatus', probeWebGpu);
+provide('refreshWebGpuStatus', () => probeWebGpu({ timeoutMs: ADAPTER_REPROBE_MS }));
 provide('detectedBrowser', detectedBrowser);
 provide('forceLiteMode', forceLiteMode);
 provide('isMounted', isMounted);
@@ -180,20 +184,46 @@ provide('handleContinuousSelected', handleContinuousSelected);
 provide('handleCancelContinuous', handleCancelContinuous);
 provide('handleAbortContinuous', handleAbortContinuous);
 
+// How long the RE-probe below waits for an answer. A GPU process that is
+// restarting does not reject requestAdapter(), it simply never answers, and a
+// re-probe exists precisely to stop the next attempt from running -- so it
+// cannot itself be the thing that hangs.
+//
+// Deliberately NOT applied to the probe at mount. There, no answer yet means
+// a cold driver as readily as a broken one, and calling a slow machine
+// GPU-less would push a perfectly good one onto the CPU path. A re-probe only
+// ever runs after a failure has already happened, so the same silence means
+// something quite different.
+const ADAPTER_REPROBE_MS = 3000;
+
 // Ask the browser for a WebGPU adapter and record why we can or cannot use it.
 // Run once at mount, and again after any GPU failure: the mount-time answer is
 // only a snapshot. A machine that had a working adapter at page load can lose
 // it when the GPU process crashes, and without a re-probe every later attempt
 // runs 90 seconds deep before failing on a worker that can no longer init.
-async function probeWebGpu() {
+async function probeWebGpu({ timeoutMs = 0 } = {}) {
 	if (!navigator.gpu) {
 		webGPUSupported.value = false;
 		webGPUStatus.value = 'unsupported';
 		return webGPUStatus.value;
 	}
 	const hadAdapter = webGPUStatus.value === 'available';
+	const TIMED_OUT = Symbol('adapter-probe-timeout');
+	let timer;
 	try {
-		const adapter = await navigator.gpu.requestAdapter();
+		const pending = navigator.gpu.requestAdapter();
+		// Once the race is lost this promise is nobody's: a late rejection
+		// from it would surface as an unhandled rejection, and app.vue counts
+		// those into the job's `errors` prop.
+		if (timeoutMs) pending.catch(() => {});
+		const adapter = timeoutMs
+			? await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs); })])
+			: await pending;
+		if (adapter === TIMED_OUT) {
+			webGPUSupported.value = false;
+			webGPUStatus.value = hadAdapter ? 'lost' : 'error';
+			return webGPUStatus.value;
+		}
 		webGPUSupported.value = !!adapter;
 		// Losing an adapter we once had is a crashed GPU process, not a browser
 		// setting. Keep the two apart so the error card can say the right thing.
@@ -201,6 +231,8 @@ async function probeWebGpu() {
 	} catch (e) {
 		webGPUSupported.value = false;
 		webGPUStatus.value = hadAdapter ? 'lost' : 'error';
+	} finally {
+		clearTimeout(timer);
 	}
 	return webGPUStatus.value;
 }
@@ -352,6 +384,9 @@ function trackFileRejected(source, message) {
 		gpu_available: webGPUSupported.value,
 		gpu_status: webGPUStatus.value,
 		lite_mode: liteMode.value,
+		// Rejections have no stack_job_id to join a stack_start's version to,
+		// so the build has to ride along here.
+		...getDesktopBuildProps(),
 	});
 }
 
@@ -364,6 +399,7 @@ onMounted(async () => {
 	if (typeof window !== 'undefined' && window.electronAPI?.getPlatformInfo) {
 		try {
 			const info = await window.electronAPI.getPlatformInfo();
+			rememberDesktopBuild(info);
 			track('electron_launch', info);
 			const isFirst = await window.electronAPI.consumeFirstLaunch();
 			if (isFirst) track('electron_first_launch', info);

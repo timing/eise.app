@@ -137,7 +137,7 @@
 					</div>
 
 					<div class="action-buttons">
-						<button class="btn-primary" @click="startProcessing">{{ startButtonText }}</button>
+						<button class="btn-primary" :disabled="startPending" @click="startProcessing">{{ startButtonText }}</button>
 						<button class="btn-secondary" @click="clearSelection">Clear</button>
 					</div>
 				</div>
@@ -741,6 +741,27 @@ const selectedFiles = ref([]);
 const isProcessing = ref(false);
 const fileInput = ref(null);
 
+// True from the moment Stack is pressed until processFiles() returns or throws.
+//
+// `isProcessing` cannot do this job: nothing in the single-file path sets it.
+// It is flipped by app.vue when the reader emits `debayer-processing-started`
+// or `color-profile-selected`, and index.vue hides this component off the back
+// of that. For an AVI those emits come after a 5MB header read, parser init
+// and reader init -- about 12 seconds. Every click inside that window used to
+// start another complete pipeline, with its own reader and its own GPU analyze
+// worker, against the same file.
+//
+// It is not a cosmetic duplicate. processFiles() mints the stack_job_id, so
+// the second call overwrites the first's and both pipelines report under one
+// id; 65 debayer jobs in 14 days did this, finishing 16.9% of the time against
+// 44.2% for single runs. One of them reset a D3D12 device
+// (DXGI_ERROR_DEVICE_RESET) on a 1280x960 AVI, which is not a frame size that
+// should trouble any GPU running it once.
+//
+// Cleared in a finally, so a run that fails early still leaves Stack live for
+// a genuine retry.
+const startPending = ref(false);
+
 // Batch mode state
 const isBatchMode = ref(false);
 const showBatchChoice = ref(false);
@@ -762,6 +783,10 @@ const batchSettings = computed(() => ({
 const emit = defineEmits(['postProcessing', 'processing-started']);
 
 const startButtonText = computed(() => {
+	// The gap between the click and the reader taking over is long enough on a
+	// large file to read as a dead button, which is what invited the second
+	// click in the first place. Say what is happening instead.
+	if (startPending.value) return 'Starting...';
 	if (selectedFiles.value.length === 1) {
 		const file = selectedFiles.value[0];
 		// DNGs go through the stacker (single-frame debayer + crop), not the post-processor.
@@ -1171,6 +1196,8 @@ async function loadSample(source = 'homepage') {
 
 async function startProcessing() {
 	if (selectedFiles.value.length === 0) return;
+	if (startPending.value) return;
+	startPending.value = true;
 	clearError();
 
 	if (liteMode.value) {
@@ -1199,6 +1226,8 @@ async function startProcessing() {
 		// Everything else: show the raw error message.
 		setErrorFromException(error, errorMsg);
 		eventBusEmit('show-error');
+	} finally {
+		startPending.value = false;
 	}
 }
 
@@ -1209,6 +1238,7 @@ function cancelProcessing() {
 	// the pre-cancel context.
 	reportStackCancelled('user_click');
 	isProcessing.value = false;
+	startPending.value = false;
 	selectedFiles.value = [];
 	if (fileInput.value) {
 		fileInput.value.value = '';
@@ -1229,6 +1259,11 @@ function clearSelection() {
 		fileInput.value.value = '';
 	}
 	clearError();
+	// Backing out of a selection releases the start guard, whatever the attempt
+	// it belonged to is still doing. Without this, an attempt that never
+	// returns from processFiles would leave Stack disabled for the rest of the
+	// visit with no way back short of a reload.
+	startPending.value = false;
 	// Also clear batch mode
 	isBatchMode.value = false;
 	showBatchChoice.value = false;
@@ -1244,10 +1279,24 @@ function clearError() {
 
 // Show an error that the user can act on without reloading (e.g. the browser
 // can't run FFmpeg). `alternatives` become clickable options in the error card.
+//
+// Every alternatives list in the app arrives here, including the ones readers
+// send over the bus as `upload-error` objects, which makes this the one place
+// that can drop "Download the Eise desktop app" for people already running it.
+// Eight call sites offered it unguarded, and desktop users were hitting at
+// least two of them (the Pass 2 decoder stall and the GPU buffer ceiling).
+// Telling someone to install what they are running is useless advice, and it
+// reads as an app that does not know where it is running.
+//
+// `keepInDesktop` marks the one /download/ link that IS right inside the
+// shell: updating an install too old to decode a file, which the in-app
+// updater cannot fix because it only swaps the web bundle.
 function showActionableError(message, alternatives) {
 	errorMessage.value = message;
 	errorIsUserFault.value = true; // suppress the "let me know" feedback prompt + reload button
-	errorAlternatives.value = alternatives;
+	errorAlternatives.value = (alternatives || []).filter(
+		(alt) => !(isElectron.value && alt?.url === '/download/' && !alt?.keepInDesktop)
+	);
 	eventBusEmit('stop-loading');
 	eventBusEmit('show-error');
 }
@@ -1289,7 +1338,8 @@ function ffmpegUnsupportedAlternatives({ context = 'video' } = {}) {
 				{
 					label: 'Update the desktop app',
 					description: `This copy of Eise is too old to decode this file${appVersion.value ? ` (version ${appVersion.value})` : ''}. Updating inside the app only refreshes the interface, so download the latest version to fix it.`,
-					url: '/download/'
+					url: '/download/',
+					keepInDesktop: true
 				},
 				fileHint,
 			];
@@ -1352,6 +1402,15 @@ function gpuLostAlternatives() {
 // attempt stops at the door instead of running the whole pipeline again.
 async function gpuFailureCard(errorMsg) {
 	if (/GPU device (was|is) lost/i.test(errorMsg)) {
+		// Re-probe here too, not just on the init-failure branch below. This is
+		// the commoner shape of the two -- 131 of 218 device_lost events in 14
+		// days say "lost during operation" -- and it used to return without
+		// touching the guard, so effectiveUseGpu stayed true on a machine whose
+		// GPU had just gone. Pressing Stack again then paid for a full header
+		// read, parser init and reader init before dying 10s deep in
+		// initGpuWorker. That is exactly what happened to the two retries that
+		// followed a D3D12 reset on 2027-01-01.
+		await refreshWebGpuStatus();
 		return {
 			message: "The browser's GPU dropped out mid-processing. This can happen on machines with limited GPU memory or when the driver crashes under pressure. Auto-recovery was attempted but didn't stick.",
 			alternatives: gpuLostAlternatives()
@@ -1498,6 +1557,8 @@ async function processCombinedMode() {
 	pendingBatchFiles.value = [];
 	// Continue with existing multi-SER combined processing (skip batch dialog)
 	if (selectedFiles.value.length === 0) return;
+	if (startPending.value) return;
+	startPending.value = true;
 	clearError();
 
 	try {
@@ -1518,6 +1579,8 @@ async function processCombinedMode() {
 
 		setErrorFromException(error, errorMsg);
 		eventBusEmit('show-error');
+	} finally {
+		startPending.value = false;
 	}
 }
 
