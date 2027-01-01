@@ -226,34 +226,18 @@ This results in inverted naming:
 
 ## Sentry Error Tracking
 
-**Interactive: use the Sentry MCP** (via the `sentry-issues` skill). Prefer MCP tools like `get_sentry_resource`, `search_issues`, `search_events`, and `analyze_issue_with_seer` over the shell script — they return structured issue data (stacktraces, tags, session logs, trace IDs) in one call. Org `eiseapp`, project `eise`.
+**Always use the Sentry MCP.** Org `eiseapp`, project `eise`. The `sentry-issues`
+skill documents which MCP tool answers which question.
 
-**Scripting / CI: use the shell script.** Auth token and org/project slugs are in `config/sentry-env.sh` (source it first).
+There is no fallback. Do not run `scripts/sentry-issue.sh`, do not curl the
+Sentry REST API, and do not source `config/sentry-env.sh` to work around the
+MCP. The script survives on disk for CI and for machines with no MCP
+connection; it is not an option in an interactive session. If the MCP reports
+it is unauthenticated, re-authenticate through it and wait for the user rather
+than reaching for HTTP.
 
-For a single issue by short ID (e.g. `EISE-J8`), use the helper — it makes both API calls and prints a summary or full JSON:
-```bash
-scripts/sentry-issue.sh EISE-J8 --meta-only   # summary
-scripts/sentry-issue.sh EISE-J8               # full {group, event} JSON
-```
-
-For other queries, use the **org-prefixed** endpoints (bare `/api/0/issues/{id}/...` returns 404, and `issues/?query=<shortId>` returns `[]` — do not use those):
-```bash
-source config/sentry-env.sh
-
-# List unresolved issues
-curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-  "https://sentry.io/api/0/projects/$SENTRY_ORG/$SENTRY_PROJECT/issues/?query=is:unresolved"
-
-# Resolve short ID → numeric group ID
-curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-  "https://sentry.io/api/0/organizations/$SENTRY_ORG/shortids/{SHORT_ID}/"
-
-# Latest event for an issue
-curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-  "https://sentry.io/api/0/organizations/$SENTRY_ORG/issues/{group_id}/events/latest/"
-
-# Mark issue as resolved
-curl -s -X PUT -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
-  -H "Content-Type: application/json" -d '{"status": "resolved"}' \
-  "https://sentry.io/api/0/organizations/$SENTRY_ORG/issues/{group_id}/"
-```
+User feedback submissions are Sentry issues too, not a separate surface: search
+`issue.category:feedback`. Each one carries the reporter's message, the input
+filename, and the full `session_logs` context, which is usually the whole
+diagnosis. Never surface the reporter's email address; point at the issue and
+let the user open it.
